@@ -10,24 +10,28 @@
 
 <table>
   <tr>
-    <td align="center"><a href="./docs/images/preview-v104-about.png"><img src="./docs/images/preview-v104-about.png" width="410" alt="RevoHelper 浅色界面"></a></td>
-    <td align="center"><a href="./docs/images/preview-v104-dark.png"><img src="./docs/images/preview-v104-dark.png" width="410" alt="RevoHelper 深色界面"></a></td>
+    <td align="center"><a href="./docs/images/preview-v110-light.png"><img src="./docs/images/preview-v110-light.png" width="410" alt="RevoHelper 浅色界面"></a></td>
+    <td align="center"><a href="./docs/images/preview-v110-dark.png"><img src="./docs/images/preview-v110-dark.png" width="410" alt="RevoHelper 深色界面"></a></td>
   </tr>
 </table>
 
 ## 主要功能与改进（相较官方控制台含独有功能）
 
-- **性能调度与功耗调整**：切换办公、平衡、狂暴和自定义模式（最多 5 个自定义方案）；在机型允许的范围内，基于官方性能预设调整 CPU 功耗上限、限制 CPU 频率（每个档位分别保存，处理器有大小核时可分别限制 P 核与 E 核），以及修改 CPU 睿频（Boost）策略。
+- **主页一览**：一键切换办公、平衡、狂暴和自定义模式（最多 5 个自定义方案），托盘菜单里也能切换。主页同时显示 CPU、独显和核显的使用率、温度、功耗、电压和频率（处理器有大小核时分别显示 P 核和 E 核），以及内存占用和电池电量，用电池时还会显示放电功率。在官方控制台或官方托盘里切换档位后，RevoHelper 会跟着同步。
+- **性能调度与功耗调整**：在机型允许的范围内，基于官方性能预设调整 CPU 功耗上限、限制 CPU 频率（每个档位分别保存，处理器有大小核时可分别限制 P 核与 E 核），以及修改 CPU 睿频（Boost）策略。“更多方案”里的动态节能（默认关闭）会在最近 10 分钟里至少 90% 的时间处于空闲时，临时把频率限制到 3 GHz，忙起来或切换档位即恢复，不改动原来的设置。
 - **AMD 曲线优化（Beta）**：部分搭载 AMD 锐龙 HX 处理器的机型（蛟龙 16 Pro 系列、苍龙 16 Pro、苍龙 18 Pro 和苍龙 16 Ultra，具体处理器见 V1.1.0 更新日志）可以在“性能调整”里给所有核心统一设置曲线偏移。需要电脑上已经装好 PawnIO 驱动；只在点“应用”时发送，不会自动应用，退出 RevoHelper 也不会还原，重启电脑后回到 BIOS 的设置。目前还没有在 AMD 笔记本上实测，调校可能引起死机或重启，请先保存工作。
-- **性能监控横条**：通过可置顶的外置小横条显示 FPS，以及 CPU / GPU 的温度、使用率、功耗和频率；不向游戏或程序注入代码，也不限于在游戏中使用。
-- **显卡输出与屏幕设置**：优化显卡输出模式切换后的重启交互，并提供更多刷新率档位；可在“显示 → 刷新率”打开“自动刷新率”，用电池时切到最低刷新率，接电后恢复所选刷新率（默认关闭）。具体选项取决于机型与屏幕支持情况。
+- **风扇调整**：自定义模式下可以拖动曲线分别调整 CPU 和 GPU 风扇，也能设置转速变化的延迟，或一键恢复原厂曲线。“其它”页的强冷可以临时把风扇拉到最高转速，关闭后恢复原档位。
+- **性能监控横条**：通过可置顶的外置小横条显示 FPS，以及 CPU / GPU 的温度、使用率、功耗和频率；不向游戏或程序注入代码，也不限于在游戏中使用。FPS 可以自动跟随当前使用的程序，也可以手动指定；字号、背景不透明度和位置都可以调整。
+- **显卡输出与屏幕设置**：在混合输出和独显直连之间切换，并优化切换后的重启交互；提供更多刷新率档位，可在“显示 → 刷新率”打开“自动刷新率”，用电池时切到最低刷新率，接电后恢复所选刷新率（默认关闭）。“显示”页还可以选择机械革命的显示色彩预设，屏幕支持时可以开启 Mini LED 局部调光。具体选项取决于机型与屏幕支持情况。
+- **按键开关**：集中开关 Wi-Fi、蓝牙、触摸板和摄像头，并设置 Win 键（游戏防误触）、Fn 功能键、OSD 屏显提示和 Copilot 键。在官方控制台或用快捷键切换后，RevoHelper 会马上同步显示。具体选项取决于机型。
 - **灯光与常用设置**：集中调整支持的键盘、灯带、LOGO 和水冷灯光，已开始制作面向自定义的设计（灯光这项还在开发）
 - **充电上限**：在“电源”页底部手动开启，提供 60% / 80% / 100% 三档；100% 不设置限充，按笔记本原生策略充电，关闭开关则退出本功能。开启后会记住，下次打开 RevoHelper 自动开启。不按型号预先拒绝，可手动尝试；不保证每台实际生效。
-- **水冷控制智能重连**：已连接设备意外断开后，最多保留 10 分钟的同设备重连机会，尝试间隔至少 3 秒。主动断开、更换设备或注水／重置会取消对应重连。
+- **水冷控制与智能重连**：智慧控制可单独开关，关闭后可用四档手动调节。已连接设备意外断开后，最多保留 10 分钟的同设备重连机会，尝试间隔至少 3 秒。主动断开、更换设备或注水／重置会取消对应重连。睡眠唤醒后，如果官方服务仍报告已连接、Windows 却确认蓝牙已断开，会自动重新连接（需要开着“登录后自动连接水冷”）。
 - **来电后自动连接水冷**：通电时，自动尝试连接已保存的水冷设备，不用再手动点连接；可在水冷页关闭自动连接。
+- **退出官方控制台**：在“设置 → 常规”一键退出官方控制中心的窗口和托盘，也可以打开“长期退出”，每次启动时自动退出；睡眠唤醒、解锁或屏幕重新点亮后官方托盘再次出现时，也会自动退出。只退出界面，后台服务保留，整机模式、风扇、灯光照常可用；不推荐卸载官方控制中心，这些功能需要它的后台服务。
+- **电源与其他工具**：“电源”页集中了关机时 USB 供电、来电自动开机、深度睡眠和官方电池模式（长效／均衡／工作站）等设置；“其它”页可以定时关机，使用 Windows 原生的关机提醒。具体选项取决于机型。
+- **界面与启动**：支持简体中文和英文界面、浅色和深色外观，可以调整窗口缩放、让窗口置顶；可随 Windows 启动并驻留托盘，打开新版本时开机自启会自动改到新版本。
 - **更低的性能开销**：本机观察中，启动时内存占用峰值约 200 MB，转入后台数小时后约为 90 MB；实际占用随运行状态而变化。
-- **退出官方控制台**：在“设置 → 常规”一键退出官方控制中心的窗口和托盘，也可以打开“长期退出”，每次启动时自动退出。只退出界面，后台服务保留，整机模式、风扇、灯光照常可用；不推荐卸载官方控制中心，这些功能需要它的后台服务。
-- **其他工具**：支持定时关机、动态节能（动态省电模式）等功能。
 
 ## 使用前请留意
 
@@ -38,6 +42,7 @@
 - **显卡输出切换**：需要重启电脑，重启前请先保存工作；RevoHelper 不会强制或突然重启电脑。
 - **参数调整**：功耗与频率受机型限制，超频可能导致不稳定。手动 CPU 频率限制在程序运行期间生效，正常退出时恢复。
 - **登录前连接水冷**：不安装也会在登录后自动连接水冷。需要开机登录前就连上时，在水冷页点击“安装／修复”，RevoHelper 会把自身复制到系统目录并创建开机任务；不再内嵌或释放其它程序。
+- **水冷读数**：水冷页的“水泵设定”“水冷箱风扇设定”是官方服务保存的设定，不是实测转速，睡眠后可能还是睡眠前的值。
 - **联网与检查更新**：从 V1.0.4 起，除了与本机官方服务的本地通信，RevoHelper 只在检查更新时访问互联网。程序启动约 2 分钟后，读取本仓库 GitHub Releases 上最新正式版的版本号；成功后每天最多检查一次，失败则约 3 小时后重试。请求不带账号信息，不发送设备、硬件或使用数据，也不会下载、安装或运行任何内容。
   - 发现新版本时，主页版本号旁会出现提示，点击打开“关于与公告”页，可选择 GitHub 下载或国内加速线路，是否更新由你决定。主页的刷新图标和“关于与公告”页可以随时手动检查。
   - “关于与公告”页的“加速线路 1”和“加速线路 2”分别打开第三方加速站 gh-proxy.com 和 gh-proxy.org 的版本列表，可自己选择版本和文件；不同网络下不一定都能打开，可逐个尝试。文件都转发自本仓库的 GitHub Releases，第三方页面上的广告与本项目无关。只有点击按钮时才会打开，检查更新不会经过这些服务。下载后可对照 Release 中的 SHA256 核对。
@@ -50,6 +55,7 @@
 1. 前往 [最新正式版](https://github.com/AstralMemory/RevoHelper/releases/latest)，下载运行包 `RevoHelper.v1.1.0.zip`，不要将 `Source Code` 源码包当作运行包。无法打开 GitHub 时，可在第三方加速站查看版本并下载：`https://gh-proxy.com/https://github.com/AstralMemory/RevoHelper`。
 2. 解压后运行 `RevoHelper.exe`，建议以管理员身份运行。**RevoHelper是绿色免安装的。**
 3. 系统需要 **Windows 11 64 位**和 [.NET 10 Desktop Runtime（桌面运行时）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。若提示缺少运行库，请选择 **Desktop Runtime**，而不是普通 Runtime。
+4. 更新版本时，先从托盘真正退出旧版，再运行新版即可。个人设置会保留，已开启的开机自启会自动改到新版本；确认新版正常后，可以删除旧版本。
 
 运行包内的 `先阅读我-README.txt` 提供使用说明，`Third-Party.txt` 集中列出第三方组件信息。每个版本的具体更新内容，请查看对应 Release 的更新日志。
 
@@ -95,24 +101,28 @@ The following images preview the application interface (The UI text in the image
 
 <table>
   <tr>
-    <td align="center"><a href="./docs/images/preview-v104-about.png"><img src="./docs/images/preview-v104-about.png" width="410" alt="RevoHelper light theme"></a></td>
-    <td align="center"><a href="./docs/images/preview-v104-dark.png"><img src="./docs/images/preview-v104-dark.png" width="410" alt="RevoHelper dark theme"></a></td>
+    <td align="center"><a href="./docs/images/preview-v110-light.png"><img src="./docs/images/preview-v110-light.png" width="410" alt="RevoHelper light theme"></a></td>
+    <td align="center"><a href="./docs/images/preview-v110-dark.png"><img src="./docs/images/preview-v110-dark.png" width="410" alt="RevoHelper dark theme"></a></td>
   </tr>
 </table>
 
 ### Main features and improvements (including features the official control panel lacks)
 
-- **Performance scheduling and power adjustments:** Switch between Office, Balanced, Turbo and Custom modes (up to five custom plans). Within the limits supported by the laptop, adjust CPU power limits, limit CPU frequency (saved per mode, and separately for P-cores and E-cores on processors that have both) and change processor Boost policies based on the official performance presets.
+- **Home overview:** Switch between Office, Balanced, Turbo and Custom modes with one click (up to five custom plans), also from the tray menu. The home screen shows usage, temperature, power, voltage and clock speed for the CPU, discrete GPU and integrated GPU (P-cores and E-cores separately on processors that have both), along with memory usage and battery charge; on battery it also shows the discharge rate. When you switch modes in the official control panel or its tray, RevoHelper follows.
+- **Performance scheduling and power adjustments:** Within the limits supported by the laptop, adjust CPU power limits, limit CPU frequency (saved per mode, and separately for P-cores and E-cores on processors that have both) and change processor Boost policies based on the official performance presets. Dynamic power saving under More (off by default) temporarily limits the clock to 3 GHz when the laptop has been idle for at least 90% of the last 10 minutes, and lifts the limit under load or when you switch modes, without changing your settings.
 - **AMD Curve Optimizer (Beta):** On some models with AMD Ryzen HX processors (the Jiaolong 16 Pro series, Canglong 16 Pro, Canglong 18 Pro and Canglong 16 Ultra; see the V1.1.0 changelog for the exact processors), one curve offset for all cores can be set under Performance. The PawnIO driver must already be installed. The offset is sent only when you click Apply and is never applied automatically; exiting RevoHelper does not undo it, and restarting the laptop returns to the BIOS setting. It has not yet been tested on an AMD laptop, and tuning can cause freezes or restarts, so save your work first.
-- **Performance monitoring bar:** Display FPS and CPU / GPU temperatures, utilization, power and clock speeds in an external bar that can stay on top. It does not inject code into games or applications and is not limited to use in games.
-- **GPU output and display settings:** Improved restart handling after switching GPU output modes, with more refresh-rate options. Turn on "Automatic refresh rate" under Display → Refresh rate to use the lowest rate on battery and return to your chosen rate on AC (off by default). Available options depend on the laptop and display.
-- **Lighting and common settings:** Adjust supported keyboard, light-bar, logo and liquid-cooler lighting in one place, without being limited to the official default presets.
+- **Fan control:** In Custom mode, drag the curves to adjust the CPU and GPU fans separately, set a delay for speed changes, or restore the factory curve. Full-speed fans under Other temporarily runs the fans at maximum and returns to the current profile when turned off.
+- **Performance monitoring bar:** Display FPS and CPU / GPU temperatures, utilization, power and clock speeds in an external bar that can stay on top. It does not inject code into games or applications and is not limited to use in games. FPS can follow the program in use or a program you choose, and the font size, background opacity and position are adjustable.
+- **GPU output and display settings:** Switch between Hybrid and dGPU-only output with improved restart handling, and choose from more refresh-rate options. Turn on "Automatic refresh rate" under Display → Refresh rate to use the lowest rate on battery and return to your chosen rate on AC (off by default). The Display page also offers MECHREVO color presets and, on supported screens, Mini LED local dimming. Available options depend on the laptop and display.
+- **Keys:** Turn Wi-Fi, Bluetooth, the touchpad and the camera on or off in one place, and set the Win key (to avoid accidental presses in games), Fn keys, function-key on-screen prompts and the Copilot key. Changes made in the official control panel or with hotkeys show up in RevoHelper right away. Options depend on the laptop.
+- **Lighting and common settings:** Adjust supported keyboard, light-bar, logo and liquid-cooler lighting in one place. Work on more customizable designs has begun (lighting is still in development).
 - **Charge limit:** Enable it manually at the bottom of the Power page and choose 60%, 80% or 100%. 100% sets no limit and follows the laptop's native charging policy; turning the switch off exits the feature. Once enabled it is remembered and resumes when RevoHelper starts. Models are not rejected in advance; you can try it manually, but effectiveness is not guaranteed on every laptop.
-- **Liquid-cooling control and reconnection:** A Smart Control switch and four manual strategies—Quieter, Quiet, Balanced and Maximum—are available. After an unexpected disconnect, reconnection to the same previously connected device is attempted for up to 10 minutes, at intervals of at least 3 seconds. Manual disconnection, changing devices, priming or resetting cancels the corresponding reconnection attempt.
+- **Liquid-cooling control and reconnection:** A Smart Control switch and four manual strategies—Quieter, Quiet, Balanced and Maximum—are available. After an unexpected disconnect, reconnection to the same previously connected device is attempted for up to 10 minutes, at intervals of at least 3 seconds. Manual disconnection, changing devices, priming or resetting cancels the corresponding reconnection attempt. After waking from sleep, if the official service still reports the cooler as connected while Windows confirms the Bluetooth link is gone, RevoHelper reconnects it (this needs “Connect after sign-in” turned on).
 - **Automatic cooler connection when power returns:** When mains power is connected, RevoHelper tries to connect the saved liquid-cooling device automatically. This can be turned off on the liquid-cooling page.
-- **Lower overhead:** On the developer's system, memory usage peaks at nearly 200 MB during startup and drops to around 70 MB in the background. Actual usage varies with operating conditions.
-- **Exiting the official control panel:** Under Settings → General, “Exit official console” closes the official Control Center's window and tray icon with one click; turn on “Always exit” to close them every time RevoHelper starts. Only the interface is closed: its background services keep running, so modes, fans and lighting still work. Uninstalling the official Control Center is not recommended, since these features rely on its background services.
-- **Other tools:** Scheduled shutdown, dynamic power saving and other features.
+- **Exiting the official control panel:** Under Settings → General, “Exit official console” closes the official Control Center's window and tray icon with one click; turn on “Always exit” to close them every time RevoHelper starts, and to close the tray icon again when it reappears after waking from sleep, unlocking or the screen turning back on. Only the interface is closed: its background services keep running, so modes, fans and lighting still work. Uninstalling the official Control Center is not recommended, since these features rely on its background services.
+- **Power and other tools:** The Power page gathers USB charging while off, power-on with AC, deep sleep and the official battery modes (Battery life / Balanced / Workstation); Other offers scheduled shutdown with the standard Windows shutdown notice. Options depend on the laptop.
+- **Interface and startup:** Chinese and English interfaces, light and dark appearances, adjustable window scale and always-on-top. RevoHelper can start with Windows and stay in the tray; when you open a newer version, startup moves to it automatically.
+- **Lower overhead:** On the developer's system, memory usage peaks at about 200 MB during startup and is around 90 MB after several hours in the background. Actual usage varies with operating conditions.
 
 ### Before you use RevoHelper
 
@@ -123,6 +133,7 @@ The following images preview the application interface (The UI text in the image
 - **GPU output switching:** A restart is required. Save your work before restarting; RevoHelper will not force or unexpectedly trigger a restart.
 - **Parameter adjustments:** Power and frequency settings are subject to the laptop's limits. Overclocking can cause instability. Manual CPU frequency limits apply while the application is running and are restored on normal exit.
 - **Connecting the cooler before sign-in:** the cooler connects after sign-in without any setup. To connect it before sign-in, click “Install / Repair” on the cooler page: RevoHelper copies itself to the system directory and creates a startup task. No other program is embedded or unpacked.
+- **Cooler readings:** The pump setting and cooler-fan setting on the cooler page are what the official service has saved, not measured speeds, and after sleep they may still show the values from before sleep.
 - **Internet access and update checks:** Starting with V1.0.4, apart from local communication with the official services on your laptop, RevoHelper goes online only to check for updates. About 2 minutes after launch, it reads the version number of the latest stable release from this repository's GitHub Releases. After a successful check it checks at most once a day; if a check fails, it retries about 3 hours later. The request carries no account information, sends no device, hardware or usage data, and never downloads, installs or runs anything.
   - When a new version is available, a notice appears next to the version number on the home screen. Clicking it opens the About page, where you can download from GitHub or through a mirror; whether to update is up to you. You can check manually at any time with the refresh icon on the home screen or on the About page.
   - On the About page, “Mirror 1” and “Mirror 2” open the release list on the third-party relays gh-proxy.com and gh-proxy.org, where you choose a version and file; they may not open on every network, so try each. The files come from this repository's GitHub Releases, and ads on those third-party pages are not ours. They open only when you click them; update checks never use them. You can compare the SHA256 listed in each Release.
@@ -135,6 +146,7 @@ The following images preview the application interface (The UI text in the image
 1. Go to the [latest stable release](https://github.com/AstralMemory/RevoHelper/releases/latest) and download the application package, `RevoHelper.v1.1.0.zip`. Do not use the `Source Code` archive as the application package. If GitHub is unreachable, releases can also be viewed and downloaded through a third-party mirror: `https://gh-proxy.com/https://github.com/AstralMemory/RevoHelper`.
 2. Extract the archive and run `RevoHelper.exe`. Running as administrator is recommended. **RevoHelper is portable and requires no installation.**
 3. You need **64-bit Windows 11** and the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). If prompted to install a missing runtime, choose **Desktop Runtime**, not the standard Runtime.
+4. To update, exit the old version from the tray, then run the new one. Your settings are kept, and if startup with Windows is on, it moves to the new version automatically; once the new version works, you can delete the old one.
 
 The package includes `先阅读我-README.txt` for usage instructions and `Third-Party.txt` for third-party component information. See the changelog in each Release for the changes in that version.
 
