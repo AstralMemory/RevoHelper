@@ -145,6 +145,7 @@ public sealed class LibreSensorSelectorTests
     [InlineData(SensorType.Power, SensorValueKind.Power)]
     [InlineData(SensorType.Clock, SensorValueKind.Clock)]
     [InlineData(SensorType.SmallData, SensorValueKind.Memory)]
+    [InlineData(SensorType.Voltage, SensorValueKind.Voltage)]
     public void DescriptorFactory_MapsSupportedLibreSensorTypes(
         SensorType sensorType,
         SensorValueKind expected)
@@ -159,7 +160,44 @@ public sealed class LibreSensorSelectorTests
     [Fact]
     public void DescriptorFactory_IgnoresUnsupportedSensorTypes()
     {
-        Assert.Null(LibreSensorDescriptorFactory.Create("Voltage", SensorType.Voltage, 1.2f));
+        Assert.Null(LibreSensorDescriptorFactory.Create("Fan", SensorType.Fan, 2400f));
+    }
+
+    [Fact]
+    public void SelectCpu_ReadsTheCoreVoltageAndFallsBackToTheHighestPerCoreReading()
+    {
+        Assert.Equal(1.118, LibreSensorSelector.SelectCpu(
+        [
+            new("CPU Core", SensorValueKind.Voltage, 1.118),
+            new("P-Core #1", SensorValueKind.Voltage, 1.3),
+            new("CPU Core", SensorValueKind.Clock, 1.118)
+        ]).VoltageV);
+        // An AMD rail as the SMU reports it.
+        Assert.Equal(1.05, LibreSensorSelector.SelectCpu([new("VDDCR", SensorValueKind.Voltage, 1.05)]).VoltageV);
+        // No package reading: the highest core under any numbering, but never the SoC or a parked core's 0 V.
+        Assert.Equal(1.24, LibreSensorSelector.SelectCpu(
+        [
+            new("P-Core #1", SensorValueKind.Voltage, 1.21),
+            new("E-Core #3", SensorValueKind.Voltage, 1.24),
+            new("Core #2", SensorValueKind.Voltage, 0),
+            new("VDDCR SoC", SensorValueKind.Voltage, 1.3)
+        ]).VoltageV);
+        // AMD's per-core requests are not the rail, and neither is the SoC.
+        Assert.Null(LibreSensorSelector.SelectCpu(
+        [
+            new("VDDCR SoC", SensorValueKind.Voltage, 1.3),
+            new("Core #1 VID", SensorValueKind.Voltage, 1.55)
+        ]).VoltageV);
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(0.15)]
+    [InlineData(3.3)]
+    [InlineData(double.NaN)]
+    public void SelectCpu_TreatsAnImpossibleCoreVoltageAsMissing(double volts)
+    {
+        Assert.Null(LibreSensorSelector.SelectCpu([new("CPU Core", SensorValueKind.Voltage, volts)]).VoltageV);
     }
 
     [Fact]
@@ -351,6 +389,20 @@ public sealed class LibreSensorSelectorTests
         Assert.Equal(45, reading.TemperatureC);
         Assert.Null(reading.PowerWatts);
         Assert.Equal(697, reading.FrequencyMhz);
+        Assert.Null(reading.VoltageV);
+    }
+
+    [Fact]
+    public void SelectGpu_ReadsTheCoreVoltageUnderNvidiaAndAmdNamesButNotTheMemoryRail()
+    {
+        Assert.Equal(0.885, LibreSensorSelector.SelectGpu([new("GPU Core Voltage", SensorValueKind.Voltage, 0.885)]).VoltageV);
+        var amd = LibreSensorSelector.SelectGpu(
+        [
+            new("GPU Memory", SensorValueKind.Voltage, 1.35),
+            new("GPU Core", SensorValueKind.Voltage, 0.95)
+        ]);
+        Assert.Equal(0.95, amd.VoltageV);
+        Assert.Null(LibreSensorSelector.SelectGpu([new("GPU Memory", SensorValueKind.Voltage, 1.35)]).VoltageV);
     }
 
     [Fact]

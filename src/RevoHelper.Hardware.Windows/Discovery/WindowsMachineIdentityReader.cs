@@ -41,14 +41,17 @@ public sealed class WindowsMachineIdentityReader(
             cpuId?.Family ?? 0,
             cpuId?.Model ?? 0,
             cpuId?.Stepping ?? 0,
-            Number(processor, "Architecture"));
+            Number(processor, "Architecture"),
+            cpuId?.PackageType,
+            cpuId?.BrandString);
 
         var threads = Number(processor, "NumberOfLogicalProcessors");
         return new MachineIdentity(
             Or(Value(computer, "Manufacturer"), () => registry(BiosKey + "|SystemManufacturer")),
             Or(Value(computer, "Model"), () => registry(BiosKey + "|SystemProductName")),
             Or(Value(baseboard, "Product"), () => registry(BiosKey + "|BaseBoardProduct")),
-            Or(Value(processor, "Name"), () => registry(ProcessorKey + "|ProcessorNameString")),
+            Or(Or(Value(processor, "Name"), () => registry(ProcessorKey + "|ProcessorNameString")),
+                () => cpuId?.BrandString ?? string.Empty),
             Or(Value(bios, "SMBIOSBIOSVersion"), () => registry(BiosKey + "|BIOSVersion")),
             Number(processor, "NumberOfCores"),
             // The core count has no registry copy; it stays unknown rather than guessed.

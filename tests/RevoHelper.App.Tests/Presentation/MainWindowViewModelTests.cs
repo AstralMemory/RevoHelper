@@ -13,7 +13,7 @@ using RevoHelper.Hardware.Windows.OemStatus;
 
 namespace RevoHelper.App.Tests.Presentation;
 
-public sealed class MainWindowViewModelTests
+public sealed partial class MainWindowViewModelTests
 {
     [Fact]
     public void PartialModeEvidenceDoesNotHideOrRelabelManuallyAvailableBaseModes()
@@ -146,6 +146,46 @@ public sealed class MainWindowViewModelTests
             ? await vm.SynchronizeControlSessionAsync(default)
             : await vm.ObservePlatformModeAsync(new(PlatformMode.Office), default));
         Assert.Single(inner.AppliedPolicies);
+    }
+
+    // Once the start-up recovery is over, a write refused for another reason gets one retry, not one per report.
+    [Fact]
+    public async Task ModeOnlySwitchDeferredByTheStartupRecovery_ThatThenFailsOtherwise_IsRetriedOnce()
+    {
+        var attempts = 0;
+        var inner = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            BeforeApply = _ =>
+            {
+                attempts++;
+                return Task.FromException(new InvalidOperationException("denied"));
+            }
+        };
+        var startup = new TaskCompletionSource();
+        var gate = new FrequencyWriteGate(inner, startup.Task, TimeSpan.FromMilliseconds(50));
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Balanced));
+        var settings = new ApplicationSettings(PerformanceProfiles: new Dictionary<string, PerformanceProfileSettings>
+        {
+            ["office:1"] = new(45, 55, ProcessorBoostMode.EfficientEnabled, 3200, MaximumProcessorFrequencyConfigured: true)
+        });
+        var vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 65, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: gate,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: settings);
+        vm.ApplyRuntimeCapabilities(new(vm.Dashboard.Identity,
+            new Dictionary<HardwareFeature, HardwareFeatureCapability>(),
+            new HashSet<PlatformMode> { PlatformMode.Balanced }, []));
+        Assert.False(await vm.ApplyPlatformProfileAsync("office", default));
+        Assert.Equal(0, attempts);
+        startup.SetResult();
+
+        Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.Office), default));
+        Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.Office), default));
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Office), default));
+
+        Assert.Equal(2, attempts);
     }
 
     [Fact]
@@ -831,6 +871,27 @@ public sealed class MainWindowViewModelTests
         Assert.Contains(window, frontends.Find().Targets);
     }
 
+    [Theory]
+    [InlineData("GCU reconnected")]
+    [InlineData("display on")]
+    [InlineData("unlock")]
+    public async Task DesktopReturnChecksOnlyTheTrayWhenLongTermExitIsEnabled(string source)
+    {
+        var tray = new OfficialFrontendProcess(1, "SystrayComponent");
+        var window = new OfficialFrontendProcess(2, "CCUWinUI");
+        var processes = new FakeOfficialFrontends(window, tray);
+        var exit = new OfficialFrontendExit(processes, (_, token) => Task.Delay(Timeout.Infinite, token));
+        var off = CreateViewModel(officialFrontendExit: exit);
+        await off.OnDesktopReturnAsync(source);
+        Assert.Equal(0, processes.Finds);
+
+        var on = CreateViewModel(settings: new ApplicationSettings(ExitOfficialConsole: true), officialFrontendExit: exit);
+        await on.OnDesktopReturnAsync(source);
+        Assert.True(SpinWait.SpinUntil(() => processes.Closed.Count == 1, TimeSpan.FromSeconds(10)));
+        on.BeginShutdown();
+        Assert.Equal(tray, Assert.Single(processes.Closed));
+    }
+
     // A wake while a watch runs gives that watch more time for the tray; no second watch starts.
     [Fact]
     public async Task WatchOfficialTrayAgain_GivesAWatchAlreadyRunningMoreTime_AndNeedsLongTermExit()
@@ -876,6 +937,50 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.WatchOfficialTrayAgain());
 
         Assert.True(SpinWait.SpinUntil(() => frontends.Closed.Count == 1, TimeSpan.FromSeconds(10)));
+    }
+
+    // A reconnect of the same service after a watch has ended continues that watch's close budget, so a tray that
+    // keeps coming back is not fought again. A return to the desktop gives it a few closes of its own.
+    [Fact]
+    public void WatchOfficialTrayAgain_SameServiceAfterAWatchEnded_ContinuesItsCloseBudget()
+    {
+        var clock = new SettableClock();
+        var frontends = new FakeOfficialFrontends();
+        int trays = 0, waits = 0;
+        var exit = new OfficialFrontendExit(frontends, (_, _) =>
+        {
+            // Between rounds: the service opens its tray again after every close.
+            if (frontends.Closed.Count == Volatile.Read(ref trays))
+                frontends.Start(new OfficialFrontendProcess(100 + Interlocked.Increment(ref trays), "SystrayComponent"));
+            Interlocked.Increment(ref waits);
+            return Task.CompletedTask;
+        }, timeProvider: clock);
+        var viewModel = CreateViewModel(settings: new ApplicationSettings(ExitOfficialConsole: true), officialFrontendExit: exit);
+
+        // Three closes, and the round of the third has ended: the fourth tray is up.
+        Assert.True(viewModel.WatchOfficialTrayAgain("display on"));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref trays) == 4, TimeSpan.FromSeconds(10)));
+        Assert.Equal(OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
+
+        // Past that watch's time, the same service reconnects: the rounds that follow close nothing more.
+        clock.Advance(TimeSpan.FromMinutes(4));
+        var before = Volatile.Read(ref waits);
+        Assert.True(viewModel.WatchOfficialTrayAgain("GCU reconnected", renewBudget: false));
+        Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref waits) >= before + 3, TimeSpan.FromSeconds(10)));
+        Assert.Equal(OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
+
+        clock.Advance(TimeSpan.FromMinutes(4));
+        Assert.True(viewModel.WatchOfficialTrayAgain("display on"));
+        Assert.True(SpinWait.SpinUntil(() => frontends.Closed.Count == 2 * OfficialFrontendExit.MaximumClosesPerName,
+            TimeSpan.FromSeconds(10)));
+        viewModel.BeginShutdown();
+    }
+
+    private sealed class SettableClock : TimeProvider
+    {
+        private long ticks = DateTimeOffset.UnixEpoch.UtcTicks;
+        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref ticks), TimeSpan.Zero);
+        public void Advance(TimeSpan duration) => Interlocked.Add(ref ticks, duration.Ticks);
     }
 
     [Fact]
@@ -1168,9 +1273,9 @@ public sealed class MainWindowViewModelTests
     {
         var viewModel = new MainWindowViewModel(CreateDashboard());
 
-        Assert.Equal("V1.0.9", viewModel.ReleaseVersionText);
-        Assert.Equal("V1.0.9", viewModel.ReleaseBadgeText);
-        Assert.Equal("RevoHelper V1.0.9 · 免费使用", viewModel.AppVersionText);
+        Assert.Equal("V1.1.0", viewModel.ReleaseVersionText);
+        Assert.Equal("V1.1.0", viewModel.ReleaseBadgeText);
+        Assert.Equal("RevoHelper V1.1.0 · 免费使用", viewModel.AppVersionText);
     }
 
     [Fact]
@@ -1188,7 +1293,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("Laptop performance profiles", viewModel.UiCopy.HomeTitle);
         Assert.Equal("Performance", viewModel.DrawerTitle);
         Assert.Equal("Tuning", viewModel.UiCopy.PerformanceEntryTitle);   // the home button is too narrow for "Performance"
-        Assert.Equal("RevoHelper V1.0.9 · Free to use", viewModel.AppVersionText);
+        Assert.Equal("RevoHelper V1.1.0 · Free to use", viewModel.AppVersionText);
     }
 
     [Fact]
@@ -1781,8 +1886,9 @@ public sealed class MainWindowViewModelTests
         var cpu = new RecordingCpuPolicyController(new(35, 55, null));
         var boost = new RecordingBoostController(
             new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled));
+        // The Office cap this app applied, over Windows' own "no limit".
         var frequency = new RecordingFrequencyLimitController(
-            ProcessorFrequencyLimitPolicy.Uniform(3900));
+            ProcessorFrequencyLimitPolicy.Uniform(3900)) { Original = ProcessorFrequencyLimitPolicy.Uniform(0) };
         var settings = new ApplicationSettings(
             PerformanceProfiles: new Dictionary<string, PerformanceProfileSettings>
             {
@@ -1802,10 +1908,1044 @@ public sealed class MainWindowViewModelTests
 
         Assert.True(succeeded, viewModel.StatusMessage);
         Assert.Equal("balanced", viewModel.SelectedProfileId);
-        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), frequency.LastApplied);
+        // Balanced never set a cap: the Office one is released, and no cap of Balanced's is written.
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), frequency.Current);
+        Assert.Null(frequency.LastApplied);
+        Assert.True(frequency.Releases > 0);
         Assert.Null(platform.LastApplied);
         Assert.Null(cpu.LastApplied);
         Assert.Empty(boost.AppliedPolicies);
+    }
+
+    // 12-01: a click in the seconds the charge limit needs to start used to be refused. It now waits for the
+    // limit and then switches, and is dropped when the power source or the mode changes meanwhile.
+    [Fact]
+    public async Task ClickWhileTheChargeLimitStarts_WaitsForItAndThenSwitches()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var polls = 0;
+        string? waiting = null;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 3)
+                {
+                    waiting = vm!.StatusMessage;
+                    Assert.Null(platform.LastApplied);
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                }
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.True(await vm.ApplyPlatformProfileAsync("balanced", default), vm.StatusMessage);
+
+        Assert.Equal("限充正在启动或切换，完成后切换到平衡模式…", waiting);
+        Assert.Equal(PlatformMode.Balanced, platform.LastApplied?.Mode);
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    [Fact]
+    public async Task ClickWhileTheChargeLimitStarts_IsDroppedWhenThePowerSourceChanges()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var polls = 0;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2) vm!.NotePowerSourceChanged();
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.Office, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // The limit finishes in the same poll in which the power source changes: the click still must not run.
+    [Fact]
+    public async Task ClickWhileTheChargeLimitStarts_IsDroppedWhenItFinishesAsThePowerSourceChanges()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var polls = 0;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    vm!.NotePowerSourceChanged();
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                }
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // A power change while the click still queues behind other performance work cancels it as well.
+    [Fact]
+    public async Task ClickQueuedBehindOtherWork_IsDroppedWhenThePowerSourceChanges()
+    {
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            BeforeApply = policy =>
+            {
+                if (policy.AcMaximumMhz != 3600) return Task.CompletedTask;
+                entered.TrySetResult();
+                return blocked.Task;
+            }
+        };
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var vm = CreateViewModel(platformModeController: platform, frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 45, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        // An observed Office report holds the gate while it writes the Office cap.
+        var observation = vm.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var switching = vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None);
+        vm.NotePowerSourceChanged();
+        blocked.SetResult();
+
+        Assert.False(await switching.WaitAsync(TimeSpan.FromSeconds(5)));
+        await observation;
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // The wait sends nothing, so it must not hold the gate: an exit meanwhile can still restore PL,
+    // Boost and frequency, and the click then ends without writing.
+    [Fact]
+    public async Task ClickWaitingForTheChargeLimit_LeavesTheGateFreeForExitRecovery()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "stuck"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var poll = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, token) => poll.Task.WaitAsync(token));
+        await vm.InitializePlatformModeAsync(default);
+        var switching = vm.ApplyPlatformProfileAsync("balanced", default);
+        Assert.False(switching.IsCompleted);
+
+        vm.BeginShutdown();
+        Assert.True(vm.TryClaimForExitRecovery());
+        poll.SetResult();
+
+        Assert.False(await switching.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null(platform.LastApplied);
+    }
+
+    // A mode switched elsewhere during the wait cancels the click. Its report was set aside meanwhile, so
+    // it is then synced like any external change: its own frequency policy, and no manual mode write.
+    [Fact]
+    public async Task ClickWhileTheChargeLimitStarts_IsDroppedWhenTheModeChangesElsewhere()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var polls = 0;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    platform.SetExternal(new(PlatformMode.TurboQuiet));
+                    Assert.False(vm!.ObservePlatformModeAsync(new(PlatformMode.TurboQuiet), default).GetAwaiter().GetResult());
+                }
+                if (polls == 3) charge.Set(new(Enabled: true, LimitPercent: 80));
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["turbo:Quiet"] = new(85, 85, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("档位已在别处切换，这次档位切换已取消。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal("turbo", vm.SelectedProfileId);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3600), frequency.LastApplied);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // The power source changes while the last read of a click that waited is still out.
+    [Fact]
+    public async Task ClickThatWaited_IsDroppedWhenThePowerChangesDuringItsLastRead()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var readRelease = new TaskCompletionSource<PlatformModeSelection?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var polls = 0;
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                    platform.ReadOverride = token =>
+                    {
+                        readEntered.TrySetResult();
+                        return readRelease.Task.WaitAsync(token);
+                    };
+                }
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        var switching = vm.ApplyPlatformProfileAsync("balanced", default);
+        await readEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        vm.NotePowerSourceChanged();
+        readRelease.SetResult(new(PlatformMode.Office));
+
+        Assert.False(await switching.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+    }
+
+    // Without a mode to compare, a click that waited cannot tell whether it changed meanwhile, so it does not run.
+    [Fact]
+    public async Task ClickThatWaited_IsDroppedWhenItsLastReadFails()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var polls = 0;
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                    platform.ReadOverride = _ => Task.FromResult<PlatformModeSelection?>(null);
+                }
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("无法确认当前档位，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.Office, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // One deadline covers the whole click. Back from a long sleep the limit may have finished, but the click
+    // is a minute old by then and does not run.
+    [Fact]
+    public async Task ClickThatWaitedPastItsDeadline_IsDroppedEvenWhenTheLimitFinishes()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var polls = 0;
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 240) charge.Set(new(Enabled: true, LimitPercent: 80));
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("限充等待超过一分钟，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+    }
+
+    // The limit finishes and the mode still reads as the one the click was made in, but Fn switches it while the
+    // scheduler reads its baselines. The click gives way before its first write, and the mode switched elsewhere
+    // is synced like any external change.
+    [Fact]
+    public async Task ClickThatWaited_GivesWayToASwitchTheSchedulerReads()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var polls = 0;
+        var reads = 0;
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                    // After the wait: the click's own read, the route's read, then the scheduler's baseline.
+                    platform.ReadOverride = _ =>
+                    {
+                        if (++reads == 3) platform.SetExternal(new(PlatformMode.TurboQuiet));
+                        return Task.FromResult(platform.Current);
+                    };
+                }
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["turbo:Quiet"] = new(85, 85, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal("档位已在别处切换，这次档位切换已取消。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3600), frequency.LastApplied);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // Fn switches while the click's last read is out. The read still answers with the old mode, but the new
+    // mode's report was set aside meanwhile: the click gives way to it before its first command.
+    [Fact]
+    public async Task ClickThatWaited_GivesWayToAReportSetAsideDuringItsLastRead()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var polls = 0;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                    platform.ReadOverride = _ =>
+                    {
+                        platform.ReadOverride = null;
+                        var before = platform.Current;
+                        platform.SetExternal(new(PlatformMode.TurboQuiet));
+                        Assert.False(vm!.ObservePlatformModeAsync(new(PlatformMode.TurboQuiet), default).GetAwaiter().GetResult());
+                        return Task.FromResult(before);
+                    };
+                }
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["turbo:Quiet"] = new(85, 85, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Null(platform.LastApplied);
+        Assert.Equal("档位已在别处切换，这次档位切换已取消。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3600), frequency.LastApplied);
+    }
+
+    // The click's minute still counts after its last read: it runs out while the scheduler reads its baselines,
+    // and the click is dropped before its first write.
+    [Fact]
+    public async Task ClickThatWaited_IsDroppedWhenItsDeadlinePassesBeforeTheFirstWrite()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        long clock = 0;
+        var polls = 0;
+        var reads = 0;
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            clickClock: () => clock,
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                    platform.ReadOverride = _ =>
+                    {
+                        if (++reads == 3) clock += 61_000;
+                        return Task.FromResult(platform.Current);
+                    };
+                }
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal("限充等待超过一分钟，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.Office, vm.ConfirmedPlatformSelection?.Mode);
+    }
+
+    // A click dropped before its first command reads the mode once more when it ends. Fn switches meanwhile and
+    // its report is observed while that read is out; the read itself still answers with the old mode. The newer
+    // report decides: the old mode is not confirmed again, and its cap is not written.
+    [Fact]
+    public async Task ClickThatEndsWithAReadOvertakenByAReport_KeepsTheReportedMode()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 45, ProcessorBoostMode.Aggressive, 4500, true),
+                ["turbo:Quiet"] = new(85, 85, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+        var reads = 0;
+        platform.ReadOverride = async _ =>
+        {
+            // The route's read, the scheduler's baseline (the power source changes), then the read at the end.
+            if (++reads == 2) vm.NotePowerSourceChanged();
+            if (reads != 3) return platform.Current;
+            var before = platform.Current;
+            platform.SetExternal(new(PlatformMode.TurboQuiet));
+            await vm.ObservePlatformModeAsync(new(PlatformMode.TurboQuiet), default);
+            return before;
+        };
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.True(reads >= 3);
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3600), frequency.LastApplied);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(4500), frequency.AppliedPolicies);
+    }
+
+    // The read at the end finds Balanced but is slow, and Office, the confirmed mode, is reported again before it
+    // returns. That echo is newer than the read: Balanced is not taken, and its cap is not written.
+    [Fact]
+    public async Task ClickThatEndsWithAReadOvertakenByAnEcho_KeepsTheConfirmedMode()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(65, 65, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+        var reads = 0;
+        platform.ReadOverride = async _ =>
+        {
+            // The route's read, the scheduler's baseline (the power source changes), then the read at the end.
+            if (++reads == 2) vm.NotePowerSourceChanged();
+            if (reads != 3) return platform.Current;
+            Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Office), default));
+            return new PlatformModeSelection(PlatformMode.Balanced);
+        };
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.True(reads >= 3);
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.Office, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Null(frequency.LastApplied);
+    }
+
+    // The basic Turbo card sends its own command, outside the scheduler. A click on it that waited still gives way
+    // to a switch its route's read finds, though no report of that switch arrived.
+    [Fact]
+    public async Task BasicTurboClickThatWaited_GivesWayToASwitchItsRouteReads()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var polls = 0;
+        var reads = 0;
+        var vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            verificationDelay: (_, _) =>
+            {
+                if (++polls == 2)
+                {
+                    charge.Set(new(Enabled: true, LimitPercent: 80));
+                    // After the wait: the click's own read, then the route's.
+                    platform.ReadOverride = _ =>
+                    {
+                        if (++reads == 2) platform.SetExternal(new(PlatformMode.Balanced));
+                        return Task.FromResult(platform.Current);
+                    };
+                }
+                return Task.CompletedTask;
+            });
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("turbo", default));
+
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal("档位已在别处切换，这次档位切换已取消。", vm.StatusMessage);
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // A switch fails, and Fn switches while the read that restores the mode is out. That read still answers with
+    // the old mode, but the report set aside meanwhile is newer: the old mode is not confirmed again, and the
+    // reported one is read and synced once the click ends. When that read finds nothing, the report is synced.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FailedSwitchWhoseRestoreReadIsOvertaken_KeepsTheReportedMode(bool nextReadFails)
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office)) { RejectApply = true };
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var vm = CreateViewModel(platformModeController: platform, frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 45, ProcessorBoostMode.Aggressive, 4500, true),
+                ["turbo:Quiet"] = new(85, 85, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+        platform.ReadOverride = async _ => await OvertakeTheRestoreReadAsync(platform, vm, nextReadFails);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Equal(1, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3600), frequency.LastApplied);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(4500), frequency.AppliedPolicies);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // The same when the switch is cancelled: the click still ends by observing the reported mode, and only then
+    // rethrows the cancellation.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledSwitchWhoseRestoreReadIsOvertaken_KeepsTheReportedMode(bool nextReadFails)
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            BeforeApply = policy => policy == ProcessorFrequencyLimitPolicy.Uniform(3400)
+                ? Task.FromException(new OperationCanceledException())
+                : Task.CompletedTask
+        };
+        var vm = CreateViewModel(platformModeController: platform, frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(65, 65, ProcessorBoostMode.Aggressive, 3400, true),
+                ["turbo:Quiet"] = new(85, 85, ProcessorBoostMode.Aggressive, 3600, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+        platform.ReadOverride = async _ => await OvertakeTheRestoreReadAsync(platform, vm, nextReadFails);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => vm.ApplyPlatformProfileAsync("balanced", default));
+
+        Assert.Equal(1, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3600), frequency.LastApplied);
+        Assert.False(vm.IsPlatformSwitchPending);
+    }
+
+    // The first read after the command: Fn switches to TurboQuiet while it is out, and its report is set aside.
+    // The read still answers with the mode from before. Later reads find TurboQuiet, or the next one finds nothing.
+    private static async Task<PlatformModeSelection?> OvertakeTheRestoreReadAsync(
+        RecordingPlatformModeController platform, MainWindowViewModel vm, bool nextReadFails)
+    {
+        if (platform.ApplyCalls == 0) return platform.Current;
+        platform.ReadOverride = nextReadFails
+            ? _ =>
+            {
+                platform.ReadOverride = null;
+                return Task.FromResult<PlatformModeSelection?>(null);
+            }
+            : null;
+        var before = platform.Current;
+        platform.SetExternal(new(PlatformMode.TurboQuiet));
+        Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.TurboQuiet), default));
+        return before;
+    }
+
+    // Balanced stays the actual mode throughout. Office is clicked during the delayed recheck of Balanced,
+    // which it cuts short, and is then cancelled before sending anything. The recheck is not lost: it runs
+    // then, and finds and repairs the cap that was reset meanwhile.
+    [Fact]
+    public async Task ClickThatInterruptsARecheckButSendsNothing_LeavesTheRecheckToBeDone()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0)
+        };
+        MainWindowViewModel? vm = null;
+        Task<bool>? second = null;
+        vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (delay, token) =>
+            {
+                if (second is null && platform.LastApplied?.Mode == PlatformMode.Balanced &&
+                    delay == TimeSpan.FromSeconds(2))
+                {
+                    second = vm!.ApplyPlatformProfileAsync("office", CancellationToken.None);
+                    vm.NotePowerSourceChanged();
+                    return Task.Delay(Timeout.Infinite, token);
+                }
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.True(await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None));
+        Assert.NotNull(second);
+        Assert.False(await second!.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(PlatformMode.Balanced, platform.LastApplied?.Mode);
+        Assert.Equal(1, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(2, frequency.AppliedPolicies.Count(policy => policy == ProcessorFrequencyLimitPolicy.Uniform(3400)));
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3400), frequency.LastApplied);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+    }
+
+    // Balanced confirms its switch while Office is clicked during the final readback, so Balanced skips its
+    // recheck. Office is then cancelled before sending anything: the skipped recheck runs and repairs the cap.
+    [Fact]
+    public async Task SwitchSupersededDuringItsReadback_LeavesItsRecheckOwed()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0)
+        };
+        MainWindowViewModel? vm = null;
+        Task<bool>? second = null;
+        platform.ReadOverride = _ =>
+        {
+            // The scheduler's final readback is the first read after Balanced was written.
+            if (second is null && platform.LastApplied?.Mode == PlatformMode.Balanced)
+            {
+                second = vm!.ApplyPlatformProfileAsync("office", CancellationToken.None);
+                vm.NotePowerSourceChanged();
+            }
+            return Task.FromResult(platform.Current);
+        };
+        vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.True(await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None));
+        Assert.NotNull(second);
+        Assert.False(await second!.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(1, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(2, frequency.AppliedPolicies.Count(policy => policy == ProcessorFrequencyLimitPolicy.Uniform(3400)));
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3400), frequency.LastApplied);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+    }
+
+    // Office is clicked during Balanced's delayed recheck, which it leaves owed. Office reaches the scheduler,
+    // and the power source changes while the scheduler reads its baselines: Office is withdrawn before its
+    // first write, and the owed recheck of Balanced runs.
+    [Fact]
+    public async Task ClickWithdrawnWhileTheSchedulerReads_WritesNothingAndRunsTheOwedRecheck()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0)
+        };
+        MainWindowViewModel? vm = null;
+        Task<bool>? second = null;
+        var readsAfterSecond = 0;
+        platform.ReadOverride = _ =>
+        {
+            // After Office is clicked, the first read picks the route and the second is the scheduler's baseline.
+            if (second is not null && ++readsAfterSecond == 2) vm!.NotePowerSourceChanged();
+            return Task.FromResult(platform.Current);
+        };
+        vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (delay, token) =>
+            {
+                if (second is null && platform.LastApplied?.Mode == PlatformMode.Balanced &&
+                    delay == TimeSpan.FromSeconds(2))
+                {
+                    second = vm!.ApplyPlatformProfileAsync("office", CancellationToken.None);
+                    return Task.Delay(Timeout.Infinite, token);
+                }
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.True(await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None));
+        Assert.NotNull(second);
+        Assert.False(await second!.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        Assert.Equal(1, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal(2, frequency.AppliedPolicies.Count(policy => policy == ProcessorFrequencyLimitPolicy.Uniform(3400)));
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+    }
+
+    // An outside switch to Balanced starts its frequency check. A click arrives during the check's delay and is
+    // cancelled by a power change, so it observes Balanced while the old check is still pending. That check
+    // will not run: the click waits for it to end and then does the check itself, once.
+    [Fact]
+    public async Task ClickThatCutsAPendingCheckShort_DoesTheCheckAfterIt()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var firstCheckDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkDelays = 0;
+        var polls = 0;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (delay, _) =>
+            {
+                if (delay == TimeSpan.FromSeconds(2) && ++checkDelays == 1) return firstCheckDelay.Task;
+                if (delay == TimeSpan.FromMilliseconds(250) && ++polls == 2) vm!.NotePowerSourceChanged();
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+        platform.SetExternal(new(PlatformMode.Balanced));
+
+        var observed = vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
+        var click = vm.ApplyPlatformProfileAsync("office", CancellationToken.None);
+        Assert.False(click.IsCompleted);
+        firstCheckDelay.SetResult();
+
+        Assert.False(await click.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await observed.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Equal([ProcessorFrequencyLimitPolicy.Uniform(3400)], frequency.AppliedPolicies);
+        Assert.Equal("供电状态变了，这次档位切换已取消，请重新选择。", vm.StatusMessage);
+
+        // Nothing is left owed: the next report of Balanced writes nothing.
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        Assert.Single(frequency.AppliedPolicies);
+    }
+
+    // As above, but while the click waits for the old check, the mode changes again to Turbo and that is
+    // reported. The click's look at Balanced is out of date by then: it must not bring Balanced back or
+    // write its cap.
+    [Fact]
+    public async Task ClickWaitingOnACutShortCheck_YieldsToANewerReport()
+    {
+        var charge = new Snapshot3ChargeController();
+        charge.Set(new(Busy: true, Message: "starting"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var firstCheckDelay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkDelays = 0;
+        var polls = 0;
+        MainWindowViewModel? vm = null;
+        vm = CreateViewModel(platformModeController: platform, experiments: experiments,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (delay, _) =>
+            {
+                if (delay == TimeSpan.FromSeconds(2) && ++checkDelays == 1) return firstCheckDelay.Task;
+                if (delay == TimeSpan.FromMilliseconds(250) && ++polls == 2) vm!.NotePowerSourceChanged();
+                return Task.CompletedTask;
+            },
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+        platform.SetExternal(new(PlatformMode.Balanced));
+
+        var observed = vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
+        var click = vm.ApplyPlatformProfileAsync("office", CancellationToken.None);
+        Assert.False(click.IsCompleted);
+        platform.SetExternal(new(PlatformMode.TurboQuiet));
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.TurboQuiet), CancellationToken.None));
+        firstCheckDelay.SetResult();
+
+        Assert.False(await click.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.True(await observed.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(PlatformMode.TurboQuiet, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Empty(frequency.AppliedPolicies);
+    }
+
+    // The switch is confirmed, but its delayed recheck cannot read the frequency. The check stays owed:
+    // the next report of the mode does it, once.
+    [Fact]
+    public async Task SwitchWhoseDelayedRecheckThrows_LeavesTheCheckOwed()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0),
+            ThrowOnReadAfterApply = 2
+        };
+        var vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None));
+        Assert.Equal(PlatformMode.Balanced, vm.ConfirmedPlatformSelection?.Mode);
+        Assert.Contains("频率策略同步失败", vm.StatusMessage, StringComparison.Ordinal);
+        Assert.Single(frequency.AppliedPolicies);
+
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        Assert.Equal(2, frequency.AppliedPolicies.Count(policy => policy == ProcessorFrequencyLimitPolicy.Uniform(3400)));
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        Assert.Equal(2, frequency.AppliedPolicies.Count);
+    }
+
+    // Balanced with its cap switched off, which is written as 0: these checks have something to write.
+    private static ApplicationSettings BalancedCapOff() => new(PerformanceProfiles: new()
+    {
+        ["balanced:1"] = new(45, 65, ProcessorBoostMode.Aggressive, 0, true)
+    });
+
+    // 12-01: opening Performance asks the OEM for its status, and the answer reports the mode already shown.
+    // Such an echo starts no check and writes nothing; a real change or a resync still checks.
+    [Fact]
+    public async Task EchoOfAConfirmedMode_StartsNoCheckButAResyncStillDoes()
+    {
+        var delays = 0;
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3600));
+        var vm = CreateViewModel(frequencyLimitController: frequency, settings: BalancedCapOff(),
+            verificationDelay: (_, _) => { delays++; return Task.CompletedTask; });
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), frequency.LastApplied);
+        var delaysAfterCheck = delays;
+        var appliesAfterCheck = frequency.AppliedPolicies.Count;
+        var message = vm.StatusMessage;
+
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+
+        Assert.Equal(delaysAfterCheck, delays);
+        Assert.Equal(appliesAfterCheck, frequency.AppliedPolicies.Count);
+        Assert.Equal(message, vm.StatusMessage);
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None, resynchronize: true));
+        Assert.True(delays > delaysAfterCheck);
+    }
+
+    [Fact]
+    public async Task EchoAfterAFailedCheck_ChecksAgain()
+    {
+        var delays = 0;
+        var failing = true;
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3600))
+        {
+            BeforeApply = _ => failing ? Task.FromException(new InvalidOperationException("denied")) : Task.CompletedTask
+        };
+        var vm = CreateViewModel(frequencyLimitController: frequency, settings: BalancedCapOff(),
+            verificationDelay: (_, _) => { delays++; return Task.CompletedTask; });
+        Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        var delaysAfterFailure = delays;
+        failing = false;
+
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+
+        Assert.True(delays > delaysAfterFailure);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), frequency.LastApplied);
+    }
+
+    // The owed check is retried once: a retry that fails again leaves later echoes alone.
+    [Fact]
+    public async Task EchoAfterAFailedRetry_StartsNoFurtherCheck()
+    {
+        var delays = 0;
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3600))
+        {
+            BeforeApply = _ => Task.FromException(new InvalidOperationException("denied"))
+        };
+        var vm = CreateViewModel(frequencyLimitController: frequency, settings: BalancedCapOff(),
+            verificationDelay: (_, _) => { delays++; return Task.CompletedTask; });
+        Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        var delaysAfterFailure = delays;
+        Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+        Assert.True(delays > delaysAfterFailure);
+        var delaysAfterRetry = delays;
+
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None));
+
+        Assert.Equal(delaysAfterRetry, delays);
+    }
+
+    // Right after start-up nothing has been checked yet, and Windows carries a cap set elsewhere while
+    // Balanced has none of its own. Opening Performance and its echo must still write nothing.
+    [Fact]
+    public async Task EchoBeforeAnyCheck_WritesNothing()
+    {
+        var delays = 0;
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Balanced));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3600));
+        var vm = CreateViewModel(platformModeController: platform, frequencyLimitController: frequency,
+            verificationDelay: (_, _) => { delays++; return Task.CompletedTask; });
+        Assert.True(await vm.InitializePlatformModeAsync(default));
+        var message = vm.StatusMessage;
+
+        await vm.OpenPerformanceAsync(default);
+        Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), default));
+
+        Assert.Empty(frequency.AppliedPolicies);
+        Assert.Equal(0, delays);
+        Assert.Equal(message, vm.StatusMessage);
+    }
+
+    // Changing only Boost in the drawer still rewrites the profile's cap. When something overwrites that cap
+    // after the readback, the next report of the mode checks it again, and once it holds, echoes stay quiet.
+    [Fact]
+    public async Task ApplyPerformancePolicy_OverwrittenAfterABoostOnlyChange_IsCheckedByTheNextReport()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3400))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0)
+        };
+        var viewModel = CreateViewModel(
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 55, null)),
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform,
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 55, ProcessorBoostMode.EfficientEnabled, 3400, true)
+            }));
+        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        viewModel.SelectedProcessorBoostMode = ProcessorBoostMode.Aggressive;
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Contains("写入后被覆盖", viewModel.StatusMessage, StringComparison.Ordinal);
+        var writes = frequency.AppliedPolicies.Count;
+
+        Assert.True(await viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None));
+
+        Assert.Equal(writes + 1, frequency.AppliedPolicies.Count);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3400), frequency.LastApplied);
+        Assert.True(await viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None));
+        Assert.Equal(writes + 1, frequency.AppliedPolicies.Count);
+    }
+
+    // The drawer's own verification cannot read the frequency after applying. The mode is confirmed, so the
+    // check stays owed like an overwrite: the next report of the mode does it, once.
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhoseVerificationThrows_LeavesTheCheckOwed()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3400))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0),
+            ThrowOnReadAfterApply = 2
+        };
+        var viewModel = CreateViewModel(
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 55, null)),
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform,
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 55, ProcessorBoostMode.EfficientEnabled, 3400, true)
+            }));
+        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        viewModel.SelectedProcessorBoostMode = ProcessorBoostMode.Aggressive;
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Contains("性能策略应用异常", viewModel.StatusMessage, StringComparison.Ordinal);
+        var writes = frequency.AppliedPolicies.Count;
+
+        Assert.True(await viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None));
+        Assert.Equal(writes + 1, frequency.AppliedPolicies.Count);
+        Assert.True(await viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None));
+        Assert.Equal(writes + 1, frequency.AppliedPolicies.Count);
     }
 
     [Fact]
@@ -1814,7 +2954,7 @@ public sealed class MainWindowViewModelTests
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var delays = 0;
         var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(3600));
-        var vm = CreateViewModel(frequencyLimitController: frequency,
+        var vm = CreateViewModel(frequencyLimitController: frequency, settings: BalancedCapOff(),
             verificationDelay: (_, _) => { delays++; return waiting.Task; });
         var first = vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
         var duplicate = vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
@@ -1929,11 +3069,12 @@ public sealed class MainWindowViewModelTests
         };
         var frequency = new RecordingFrequencyLimitController(
             ProcessorFrequencyLimitPolicy.Uniform(4200));
+        // Balanced's cap is switched off, which is written as 0.
         var settings = new ApplicationSettings(
             PerformanceProfiles: new Dictionary<string, PerformanceProfileSettings>
             {
                 ["office:1"] = new(35, 55, ProcessorBoostMode.EfficientEnabled, 3900, true),
-                ["balanced:1"] = new(45, 65, ProcessorBoostMode.Aggressive, 0, false)
+                ["balanced:1"] = new(45, 65, ProcessorBoostMode.Aggressive, 0, true)
             });
         var viewModel = CreateViewModel(
             frequencyLimitController: frequency,
@@ -2285,7 +3426,8 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("Disabled", viewModel.PerformanceReadbackText, StringComparison.Ordinal);
         var saved = Assert.IsType<ApplicationSettings>(store.LastSaved);
         Assert.Equal(new PerformanceProfileSettings(35, 35, ProcessorBoostMode.Disabled, 3100,
-                MaximumProcessorFrequencyConfigured: true),
+                MaximumProcessorFrequencyConfigured: true, FrequencyLimitEnabled: true, FrequencyLimitDraftMhz: 3100,
+                SeparateCoreFrequencyLimits: false),
             saved.PerformanceProfiles!["custom:1"]);
         Assert.Contains("1 秒复查", viewModel.StatusMessage, StringComparison.Ordinal);
     }
@@ -2314,6 +3456,39 @@ public sealed class MainWindowViewModelTests
 
         Assert.Contains("写入后被覆盖", viewModel.StatusMessage, StringComparison.Ordinal);
         Assert.Contains("C0 0", viewModel.StatusMessage, StringComparison.Ordinal);
+    }
+
+    // Only PL was overwritten and the frequency held, so no frequency check is owed for the next report.
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenOnlyPowerLimitsAreOverwritten_OwesNoFrequencyCheck()
+    {
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Custom, 1));
+        var cpu = new RecordingCpuPolicyController(new(75, 85, null))
+        {
+            OverrideOnSecondReadAfterApply = new(75, 85, null)
+        };
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var delays = 0;
+        var viewModel = CreateViewModel(
+            cpuPolicyController: cpu,
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform,
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => { delays++; return Task.CompletedTask; });
+        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        viewModel.SelectedPl1Watts = 35;
+        viewModel.SelectedPl2Watts = 45;
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Contains("写入后被覆盖", viewModel.StatusMessage, StringComparison.Ordinal);
+        var writes = frequency.AppliedPolicies.Count;
+        var delaysBefore = delays;
+
+        Assert.True(await viewModel.ObservePlatformModeAsync(new(PlatformMode.Custom, 1), CancellationToken.None));
+
+        Assert.Equal(writes, frequency.AppliedPolicies.Count);
+        Assert.Equal(delaysBefore, delays);
     }
 
     [Fact]
@@ -2387,6 +3562,8 @@ public sealed class MainWindowViewModelTests
         viewModel.SelectCustomProfile(1);
         await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
         viewModel.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        // A PL the user set, so it is written (and rejected). A placeholder would not be written at all.
+        viewModel.SelectedPl1Watts = 30;
 
         await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
 
@@ -2711,7 +3888,8 @@ public sealed class MainWindowViewModelTests
                 new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
             platformModeController: platform,
             frequencyLimitController: frequency,
-            verificationDelay: (_, _) => Task.CompletedTask);
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: BalancedCapOff());
 
         var succeeded = await viewModel.ApplyPlatformProfileAsync("balanced", CancellationToken.None);
 
@@ -2757,6 +3935,546 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.IsProcessorFrequencyLimitEnabled);
         Assert.Equal(3100, viewModel.SelectedMaximumProcessorFrequencyMhz);
         Assert.Contains("C0 4200", viewModel.ProcessorFrequencyLimitStatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenTheProfileWasSwitchedElsewhereFirst_FollowsItInsteadOfSwitchingBack()
+    {
+        // The official console switched to Balanced, and its report has not come yet.
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var cpu = new RecordingCpuPolicyController(new(45, 55, null));
+        var viewModel = CreateViewModel(cpuPolicyController: cpu,
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform,
+            frequencyLimitController: new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)),
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        viewModel.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        platform.SetExternal(new(PlatformMode.Balanced));
+
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.NotEqual(new PlatformModeSelection(PlatformMode.Office), platform.LastApplied);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), platform.Current);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), viewModel.ConfirmedPlatformSelection);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WithoutAnOemFileOrSavedPl_NeverWritesThePlaceholder()
+    {
+        // No OEM file and nothing saved, so 45/65 only fills the editor.
+        var store = new RecordingSettingsStore();
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var cpu = new RecordingCpuPolicyController(new(75, 85, null));
+        var viewModel = CreateViewModel(store, cpuPolicyController: cpu,
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform,
+            frequencyLimitController: new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)),
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        viewModel.SelectCustomProfile(1);
+        viewModel.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 1), platform.LastApplied);
+        Assert.Null(cpu.LastApplied);
+        // Boost and the cap are kept; the PL is saved marked as a placeholder.
+        var saved = Assert.IsType<ApplicationSettings>(store.LastSaved);
+        Assert.True(saved.PerformanceProfiles!["custom:1"].PowerLimitsPlaceholder);
+        Assert.Equal(ProcessorBoostMode.Disabled, saved.PerformanceProfiles["custom:1"].BoostMode);
+
+        // After a restart it is still not the profile's PL: the PL in effect stands in for it, and Boost is kept.
+        var restartedCpu = new RecordingCpuPolicyController(new(75, 85, null));
+        var restarted = await CreatePerProfileViewModelAsync(
+            new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)), saved,
+            platform: new RecordingPlatformModeController(new(PlatformMode.Custom, 1)), cpu: restartedCpu);
+        Assert.Equal(75, restarted.SelectedPl1Watts);
+        Assert.Equal(ProcessorBoostMode.Disabled, restarted.SelectedProcessorBoostMode);
+        await restarted.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.NotEqual(new CpuPolicy(45, 65, null), restartedCpu.LastApplied);
+
+        // A value the user sets is theirs: it is written and saved.
+        viewModel.SelectedPl1Watts = 40;
+        viewModel.SelectedPl2Watts = 50;
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(new CpuPolicy(40, 50, null), cpu.LastApplied);
+        Assert.False(Assert.IsType<ApplicationSettings>(store.LastSaved).PerformanceProfiles!["custom:1"].PowerLimitsPlaceholder);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenTheSettingsCannotBeSaved_SaysSo()
+    {
+        // The success message used to cover the failed save.
+        var cpu = new RecordingCpuPolicyController(new(75, 85, null));
+        var viewModel = CreateViewModel(new RecordingSettingsStore { ThrowOnSave = true }, cpuPolicyController: cpu,
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: new RecordingPlatformModeController(new(PlatformMode.Office)),
+            frequencyLimitController: new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)),
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        viewModel.SelectCustomProfile(1);
+        viewModel.SelectedPl1Watts = 35;
+        viewModel.SelectedPl2Watts = 45;
+
+        await viewModel.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(new CpuPolicy(35, 45, null), cpu.LastApplied);
+        Assert.Equal("设置已应用，但保存失败，重启后不会保留；可以再试一次。", viewModel.StatusMessage);
+    }
+
+    private static ApplicationSettings ThreeCaps() => new(PerformanceProfiles: new()
+    {
+        ["office:1"] = new(45, 45, ProcessorBoostMode.Aggressive, 3600, true),
+        ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 4200, true),
+        ["custom:1"] = new(60, 60, ProcessorBoostMode.Aggressive, 3000, true)
+    });
+
+    [Fact]
+    public async Task FrequencyTransition_AReportFromBeforeTheSwitchWasConfirmedIsNotFollowed()
+    {
+        // The switch itself reports another profile before it is confirmed, and only the read
+        // after the gate fails. That report says nothing about the profile now.
+        MainWindowViewModel vm = null!;
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var reported = false;
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            BeforeApply = policy =>
+            {
+                if (!reported && policy == ProcessorFrequencyLimitPolicy.Uniform(4200))
+                {
+                    reported = true;
+                    _ = vm.ObservePlatformModeAsync(new(PlatformMode.Custom, 1), CancellationToken.None);
+                }
+                return Task.CompletedTask;
+            }
+        };
+        vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency, verificationDelay: (_, _) => Task.CompletedTask, settings: ThreeCaps());
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.StatusMessage) && vm.StatusMessage.Contains("正在复查", StringComparison.Ordinal))
+                platform.ReadOverride = _ => Task.FromException<PlatformModeSelection?>(new InvalidOperationException("read failed"));
+        };
+
+        await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None);
+
+        Assert.True(reported);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), vm.ConfirmedPlatformSelection);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), platform.Current);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(3000), frequency.AppliedPolicies);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(4200), frequency.Current);
+    }
+
+    [Fact]
+    public async Task FrequencyTransition_ASwitchElsewhereDuringTheRecheckIsFollowedEvenAfterAnEcho()
+    {
+        // Custom 1 is chosen elsewhere during the recheck, something else writes a cap, and a late
+        // echo of Balanced comes last. Balanced's cap is not written over it again, and Custom 1 is followed.
+        MainWindowViewModel vm = null!;
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var switchedElsewhere = false;
+        vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: async (delay, _) =>
+            {
+                if (switchedElsewhere || delay != TimeSpan.FromSeconds(2) ||
+                    vm.ConfirmedPlatformSelection != new PlatformModeSelection(PlatformMode.Balanced)) return;
+                switchedElsewhere = true;
+                platform.SetExternal(new(PlatformMode.Custom, 1));
+                await frequency.ApplyAsync(ProcessorFrequencyLimitPolicy.Uniform(2800), CancellationToken.None);
+                await vm.ObservePlatformModeAsync(new(PlatformMode.Custom, 1), CancellationToken.None);
+                await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
+            },
+            settings: ThreeCaps());
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+
+        await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None);
+
+        Assert.True(switchedElsewhere);
+        var afterwards = frequency.AppliedPolicies.SkipWhile(policy => policy != ProcessorFrequencyLimitPolicy.Uniform(2800)).Skip(1);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(4200), afterwards);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 1), vm.ConfirmedPlatformSelection);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3000), frequency.Current);
+    }
+
+    private static MainWindowViewModel RefusedEditViewModel(
+        RecordingPlatformModeController platform, RecordingFrequencyLimitController frequency) =>
+        CreateViewModel(cpuPolicyController: new RecordingCpuPolicyController(new(45, 55, null)),
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform, frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 55, ProcessorBoostMode.Aggressive, 3400, true),
+                ["balanced:1"] = new(45, 55, ProcessorBoostMode.Aggressive, 0, true)
+            }));
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenARefusedEditsLateReadIsOvertakenByAReport_KeepsTheConfirmedProfile()
+    {
+        // Office was read before the write. While the read after the gate was out, Balanced came
+        // back and its echo arrived; the read then returned Office late.
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Balanced));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var vm = RefusedEditViewModel(platform, frequency);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        platform.SetExternal(new(PlatformMode.Office));
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(vm.StatusMessage) || vm.StatusMessage != "档位已在别处切换，这次修改未应用。" ||
+                platform.ReadOverride is not null) return;
+            platform.ReadOverride = async _ =>
+            {
+                platform.SetExternal(new(PlatformMode.Balanced));
+                await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
+                return (PlatformModeSelection?)new PlatformModeSelection(PlatformMode.Office);
+            };
+        };
+
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.NotNull(platform.ReadOverride);
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), vm.ConfirmedPlatformSelection);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(3400), frequency.AppliedPolicies);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenARefusedEditCannotReadAgain_FollowsWhatItsOwnReadFound()
+    {
+        // No report comes and the read after the gate fails; the read before the write saw Office.
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Balanced));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var vm = RefusedEditViewModel(platform, frequency);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        platform.SetExternal(new(PlatformMode.Office));
+        vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(vm.StatusMessage) && vm.StatusMessage == "档位已在别处切换，这次修改未应用。")
+                platform.ReadOverride = _ => Task.FromException<PlatformModeSelection?>(new InvalidOperationException("read failed"));
+        };
+
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Office), vm.ConfirmedPlatformSelection);
+        Assert.Equal("档位已在别处切换，这次修改未应用。", vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_AReportFromBeforeItsFinalReadbackIsNotFollowed()
+    {
+        // Office is reported while the cap is written, and the final readback still finds Balanced. Only the read after
+        // the gate fails: that older report is not followed, and Office's cap is not written.
+        MainWindowViewModel vm = null!;
+        var armed = false;
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Balanced));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            BeforeApply = policy =>
+            {
+                if (!armed) return Task.CompletedTask;
+                armed = false;
+                _ = vm.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None);
+                return Task.CompletedTask;
+            }
+        };
+        vm = CreateViewModel(platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 55, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency, verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["office:1"] = new(45, 55, ProcessorBoostMode.Aggressive, 3400, true),
+                ["balanced:1"] = new(45, 55, ProcessorBoostMode.Aggressive, 4200, true)
+            }));
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        var reads = 0;
+        platform.ReadOverride = _ => Task.FromResult<PlatformModeSelection?>(
+            ++reads <= 2 ? new PlatformModeSelection(PlatformMode.Balanced) : null);
+        var writes = frequency.AppliedPolicies.Count;
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        armed = true;
+
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.False(armed);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), vm.ConfirmedPlatformSelection);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(3400), frequency.AppliedPolicies.Skip(writes));
+    }
+
+    [Theory]
+    [InlineData(PlatformMode.Balanced, PlatformMode.Office)]
+    [InlineData(PlatformMode.Office, PlatformMode.Balanced)]
+    public async Task ApplyPerformancePolicy_WhenARefusedEditsReadAndAReportDisagree_KeepsTheConfirmedProfile(
+        PlatformMode reported, PlatformMode read)
+    {
+        // A report comes while the scheduler's read is out, the read names the other profile, and the read after the
+        // gate fails. Which came last cannot be told: nothing is written, the confirmed Balanced stays with its check
+        // owed, and Office's cap is not written on either word.
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Balanced));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0));
+        var vm = RefusedEditViewModel(platform, frequency);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        var reads = 0;
+        platform.ReadOverride = async _ =>
+        {
+            if (++reads > 1) return null;
+            await vm.ObservePlatformModeAsync(new(reported), CancellationToken.None);
+            return new PlatformModeSelection(read);
+        };
+
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(2, reads);
+        Assert.Equal(0, platform.ApplyCalls);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), vm.ConfirmedPlatformSelection);
+        Assert.DoesNotContain(ProcessorFrequencyLimitPolicy.Uniform(3400), frequency.AppliedPolicies);
+        Assert.Equal("档位已在别处切换，这次修改未应用。 · 收到其他档位报告，但实际档位暂时无法回读，已保留上次确认的档位。",
+            vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenARefusedEditBorrowedAnotherProfilesPl_KeepsNothingOfIt()
+    {
+        // Custom 5 has no OEM file and is in effect. Office (60/79) is chosen elsewhere before its report comes, and
+        // only PL1 is set: the edit is refused, the 79 read then is never kept, and going back to custom 5 writes no PL.
+        var store = new RecordingSettingsStore();
+        var cpu = new RecordingCpuPolicyController(new(85, 115, null));
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var vm = CreateViewModel(store, cpuPolicyController: cpu,
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform,
+            frequencyLimitController: new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)),
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectCustomProfile(5);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 5), vm.ConfirmedPlatformSelection);
+
+        platform.SetExternal(new(PlatformMode.Office));
+        cpu.SetExternal(new(60, 79, null));
+        vm.SelectedPl1Watts = 55;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Null(cpu.LastApplied);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Office), vm.ConfirmedPlatformSelection);
+
+        cpu.SetExternal(new(85, 115, null));
+        Assert.True(await vm.ApplyPlatformProfileAsync("custom", CancellationToken.None));
+
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 5), vm.ConfirmedPlatformSelection);
+        Assert.Null(cpu.LastApplied);
+        Assert.Equal(55, vm.SelectedPl1Watts);
+        Assert.NotEqual(79, vm.SelectedPl2Watts);
+        Assert.True(Assert.IsType<ApplicationSettings>(store.LastSaved).PerformanceProfiles!["custom:5"].PowerLimitsPlaceholder);
+    }
+
+    [Fact]
+    public async Task AmdTest_ABoostChangeDuringTheRecordingIsReported()
+    {
+        // Only Boost changes while samples are taken: the two recordings are not comparable, and the report says so.
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var now = new DateTimeOffset(2026, 12, 14, 8, 0, 0, TimeSpan.Zero);
+        var vm = CreateViewModel(platformModeController: new RecordingPlatformModeController(new(PlatformMode.Balanced)),
+            cpuPolicyController: new RecordingCpuPolicyController(new(64, 89, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)),
+            verificationDelay: (delay, token) =>
+                delay == TimeSpan.FromSeconds(60) ? gate.Task.WaitAsync(token) : Task.CompletedTask,
+            utcNow: () => now,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(64, 89, ProcessorBoostMode.Aggressive, 4200, true)
+            }));
+        vm.UpdateDashboard(HomeDashboardFactory.Create(new MachineIdentity("MECHREVO", "YAOSHI", "X", "CPU", "BIOS", 16, 32,
+            new CpuIdentity(CpuVendor.Amd, "AuthenticAMD", 26, 68, 0, 9)), []));
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+
+        vm.OpenSettings();
+        var recording = vm.RecordAmdCurveTestAsync(false, CancellationToken.None);
+        await Task.Run(() => vm.ObserveAmdCurveTestTelemetry(new(now.AddSeconds(1),
+            [new DeviceTelemetry(DeviceKind.Cpu, "AMD", 80, 77, 48, 4200)])));
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+        now = now.AddMinutes(1);
+        gate.SetResult();
+
+        Assert.True(await recording);
+        Assert.Contains("采样期间条件发生变化，两组不宜直接对照。", vm.DiagnosticReportText, StringComparison.Ordinal);
+    }
+
+    private static MainWindowViewModel PowerPairViewModel(
+        RecordingCpuPolicyController cpu, RecordingSettingsStore? store = null,
+        RecordingPlatformModeController? platform = null) =>
+        CreateViewModel(store ?? new RecordingSettingsStore(), cpuPolicyController: cpu,
+            boostController: new RecordingBoostController(
+                new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled)),
+            platformModeController: platform ?? new RecordingPlatformModeController(new(PlatformMode.Office)),
+            frequencyLimitController: new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0)),
+            verificationDelay: (_, _) => Task.CompletedTask);
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WithOnlyPl1Set_TakesPl2FromThePlInEffect()
+    {
+        // Custom 5 has no OEM file, and its PL in effect is 85/115. Only PL1 is set.
+        var store = new RecordingSettingsStore();
+        var cpu = new RecordingCpuPolicyController(new(85, 115, null));
+        var vm = PowerPairViewModel(cpu, store);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectCustomProfile(5);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 5), vm.ConfirmedPlatformSelection);
+        Assert.Null(cpu.LastApplied);
+
+        vm.SelectedPl1Watts = 55;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(new CpuPolicy(55, 115, null), cpu.LastApplied);
+        Assert.Equal(115, vm.SelectedPl2Watts);
+        Assert.False(Assert.IsType<ApplicationSettings>(store.LastSaved).PerformanceProfiles!["custom:5"].PowerLimitsPlaceholder);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WithOnlyPl1SetForAProfileNotInEffect_WritesNoPl()
+    {
+        // The PL in effect is Office's, so PL2 of custom 5 is not taken from it.
+        var store = new RecordingSettingsStore();
+        var cpu = new RecordingCpuPolicyController(new(85, 115, null));
+        var vm = PowerPairViewModel(cpu, store);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectCustomProfile(5);
+        vm.SelectedPl1Watts = 55;
+
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 5), vm.ConfirmedPlatformSelection);
+        Assert.Null(cpu.LastApplied);
+        Assert.Equal("PL2 还没有这个档位自己的数值，这次没有写入功耗；把 PL2 也设好后再应用。", vm.StatusMessage);
+        Assert.True(Assert.IsType<ApplicationSettings>(store.LastSaved).PerformanceProfiles!["custom:5"].PowerLimitsPlaceholder);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WithOnlyPl1Set_TakesPl2AsReadAfterSelectingTheProfileAgain()
+    {
+        // Custom 5 has no OEM file and is in effect at 60/79. Only PL1 is set, and selecting custom 5 again right before
+        // the write brings PL2 to 115: 55/115 is written and kept, not the 79 read before.
+        var store = new RecordingSettingsStore();
+        var cpu = new RecordingCpuPolicyController(new(60, 79, null));
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var vm = PowerPairViewModel(cpu, store, platform);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectCustomProfile(5);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 5), vm.ConfirmedPlatformSelection);
+
+        platform.AfterApply = () => cpu.SetExternal(new(60, 115, null));
+        vm.SelectedPl1Watts = 55;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Equal(new CpuPolicy(55, 115, null), cpu.LastApplied);
+        Assert.Equal(115, vm.SelectedPl2Watts);
+        Assert.False(Assert.IsType<ApplicationSettings>(store.LastSaved).PerformanceProfiles!["custom:5"].PowerLimitsPlaceholder);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WithOnlyPl1Set_WhenPl2ReadAfterSelectingTheProfileIsBelowIt_WritesNoPl()
+    {
+        // As above, but selecting custom 5 again brings PL2 to 50, under the PL1 set: there is no pair, so no PL is written.
+        var store = new RecordingSettingsStore();
+        var cpu = new RecordingCpuPolicyController(new(60, 79, null));
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var vm = PowerPairViewModel(cpu, store, platform);
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectCustomProfile(5);
+        vm.SelectedProcessorBoostMode = ProcessorBoostMode.Disabled;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Custom, 5), vm.ConfirmedPlatformSelection);
+
+        platform.AfterApply = () => cpu.SetExternal(new(60, 50, null));
+        vm.SelectedPl1Watts = 55;
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.Null(cpu.LastApplied);
+        Assert.Equal("PL2 还没有这个档位自己的数值，这次没有写入功耗；把 PL2 也设好后再应用。", vm.StatusMessage);
+        Assert.True(Assert.IsType<ApplicationSettings>(store.LastSaved).PerformanceProfiles!["custom:5"].PowerLimitsPlaceholder);
+    }
+
+    [Fact]
+    public async Task ApplyPerformancePolicy_WhenTheCheckAndTheSaveBothFail_SaysBoth()
+    {
+        // The failed save used to hide the PL that was changed back after the write.
+        var cpu = new RecordingCpuPolicyController(new(75, 85, null)) { OverrideOnSecondReadAfterApply = new(75, 85, null) };
+        var vm = PowerPairViewModel(cpu, new RecordingSettingsStore { ThrowOnSave = true });
+        await vm.InitializePlatformModeAsync(CancellationToken.None);
+        await vm.InitializePerformancePolicyAsync(CancellationToken.None);
+        vm.SelectCustomProfile(1);
+        vm.SelectedPl1Watts = 35;
+        vm.SelectedPl2Watts = 45;
+
+        await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
+
+        Assert.StartsWith("设置保存失败，重启后不会保留 · 写入后被覆盖", vm.StatusMessage, StringComparison.Ordinal);
+        Assert.Contains("PL1 75 W", vm.StatusMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SwitchWhoseRecheckAndSaveBothFail_SaysBoth()
+    {
+        // A failed save is said in front of the failed recheck, not dropped.
+        var platform = new RecordingPlatformModeController(new(PlatformMode.Office));
+        var frequency = new RecordingFrequencyLimitController(ProcessorFrequencyLimitPolicy.Uniform(0))
+        {
+            OverrideOnSecondReadAfterApply = ProcessorFrequencyLimitPolicy.Uniform(0),
+            ThrowOnReadAfterApply = 2
+        };
+        var vm = CreateViewModel(new RecordingSettingsStore { ThrowOnSave = true }, platformModeController: platform,
+            cpuPolicyController: new RecordingCpuPolicyController(new(45, 45, null)),
+            boostController: new RecordingBoostController(new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive)),
+            frequencyLimitController: frequency,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            settings: new(PerformanceProfiles: new()
+            {
+                ["balanced:1"] = new(85, 85, ProcessorBoostMode.Aggressive, 3400, true)
+            }));
+        await vm.InitializePlatformModeAsync(default);
+
+        Assert.False(await vm.ApplyPlatformProfileAsync("balanced", CancellationToken.None));
+
+        Assert.StartsWith("设置保存失败，重启后不会保留 · ", vm.StatusMessage, StringComparison.Ordinal);
+        Assert.Contains("频率策略同步失败", vm.StatusMessage, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2978,6 +4696,9 @@ public sealed class MainWindowViewModelTests
             processorCoreClasses: classes ?? new ProcessorCoreClasses(PerformanceClass: 1, PerformanceCores: 8, EfficiencyCores: 16));
         await viewModel.InitializePlatformModeAsync(CancellationToken.None);
         await viewModel.InitializePerformancePolicyAsync(CancellationToken.None);
+        // The machine has Office's OEM file, so Office's PL is its own and not the placeholder.
+        viewModel.ApplyCpuPowerLimitProfiles(
+            [new CpuPowerLimitProfile("office:1", "Office", "Office", 45, true, 65, true, true)], preserveDrafts: true);
         return viewModel;
     }
 
@@ -3081,7 +4802,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(HomeDrawer.LiquidCooling, viewModel.ActiveDrawer);
         Assert.True(viewModel.IsLiquidCoolingConnected);
         Assert.Equal("60%", viewModel.LiquidCoolingFanStatusText);
-        Assert.Equal("运行中", viewModel.LiquidCoolingPumpStatusText);
+        Assert.Equal("已开启", viewModel.LiquidCoolingPumpStatusText);
         Assert.Equal("已连接", viewModel.LiquidCoolingConnectionStatusText);
         Assert.Equal("CoolingSystem LCT22002 (59:05)", viewModel.LiquidCoolingDeviceDisplayName);
         Assert.True(viewModel.IsLiquidCoolingBalancedStrategy);
@@ -3098,6 +4819,479 @@ public sealed class MainWindowViewModelTests
 
         await viewModel.OpenDisplayColorAsync(CancellationToken.None);
         Assert.Equal(HomeDrawer.DisplayColor, viewModel.ActiveDrawer);
+    }
+
+    [Fact]
+    public async Task KeyDrawerRefresh_ShowsASwitchChangedElsewhere_OnlyWhileTheDrawerIsOpen()
+    {
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        Assert.True(viewModel.IsTouchpadEnabled);
+
+        // Turned off in the official console meanwhile.
+        controls.SystemToggles = controls.SystemToggles with { TouchpadEnabled = false };
+        await viewModel.RefreshKeyboardControlsIfOpenAsync();
+        Assert.False(viewModel.IsTouchpadEnabled);
+
+        // Another drawer costs nothing.
+        await viewModel.OpenBatteryAsync(CancellationToken.None);
+        controls.SystemToggles = controls.SystemToggles with { TouchpadEnabled = true };
+        await viewModel.RefreshKeyboardControlsIfOpenAsync();
+        Assert.False(viewModel.IsTouchpadEnabled);
+    }
+
+    [Fact]
+    public async Task KeyDrawer_FollowsAStatusAnotherAppAskedFor_OnlyForTheSwitchesItNames()
+    {
+        var controls = new RecordingQuickControlsController { SystemToggles = new(true, null, true, true, null) };
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        Assert.False(viewModel.SupportsBluetoothToggle);
+
+        // The official console turned the touchpad off; its answer names Bluetooth and the Fn key too.
+        viewModel.ApplyKeyControlsUpdate(new(null, false, false, null, null), new(null, false, null));
+
+        Assert.False(viewModel.IsTouchpadEnabled);
+        Assert.True(viewModel.SupportsBluetoothToggle);
+        Assert.False(viewModel.IsFnKeyEnabled);
+        Assert.True(viewModel.IsWifiEnabled);
+        Assert.True(viewModel.SupportsWifiToggle);
+        Assert.True(viewModel.IsWinKeyEnabled);
+        Assert.True(viewModel.IsOsdEnabled);
+    }
+
+    [Fact]
+    public async Task SwitchWrite_KeepsOlderStatesOffItsSwitch_ThenLooksOnceMoreAfterItSettles()
+    {
+        var now = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<(TimeSpan Delay, TaskCompletionSource Done)>();
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (delay, _) =>
+            {
+                var done = new TaskCompletionSource();
+                lock (waits) waits.Add((delay, done));
+                return done.Task;
+            });
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+
+        await viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        Assert.False(viewModel.IsTouchpadEnabled);
+
+        // A packet queued before the write says on: older than the write, so not shown. Two of them, one look.
+        now += TimeSpan.FromSeconds(1);
+        viewModel.ApplyKeyControlsUpdate(new(null, null, true, null, null), null);
+        viewModel.ApplyKeyControlsUpdate(new(null, null, true, null, null), null);
+        Assert.False(viewModel.IsTouchpadEnabled);
+        var look = Assert.Single(waits);
+        Assert.Equal(TimeSpan.FromSeconds(2.1), look.Delay);
+
+        // Meanwhile the touchpad really was turned back on with Fn: the look after the settle shows it.
+        controls.SystemToggles = controls.SystemToggles with { TouchpadEnabled = true };
+        now += TimeSpan.FromSeconds(2.1);
+        look.Done.SetResult();
+        Assert.True(SpinWait.SpinUntil(() => viewModel.IsTouchpadEnabled, TimeSpan.FromSeconds(10)));
+
+        // Settled, a status shows at once.
+        viewModel.ApplyKeyControlsUpdate(new(null, null, false, null, null), null);
+        Assert.False(viewModel.IsTouchpadEnabled);
+    }
+
+    [Fact]
+    public async Task TheLookAfterASettle_WaitsForAWriteStillOut_RatherThanLapse()
+    {
+        var now = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<TaskCompletionSource>();
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) =>
+            {
+                var done = new TaskCompletionSource();
+                lock (waits) waits.Add(done);
+                return done.Task;
+            });
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        await viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        now += TimeSpan.FromSeconds(1);
+        viewModel.ApplyKeyControlsUpdate(new(null, null, true, null, null), null);
+
+        // A Wi-Fi write is still out when the look is due: the look comes a second later instead.
+        var wifiAnswer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => wifiAnswer.Task;
+        var wifi = viewModel.SetSystemToggleAsync(SystemToggleControl.Wifi, false, CancellationToken.None);
+        now += TimeSpan.FromSeconds(2.2);
+        waits[0].SetResult();
+        Assert.True(SpinWait.SpinUntil(() => { lock (waits) return waits.Count == 2; }, TimeSpan.FromSeconds(10)));
+        controls.SystemToggleWriteGate = null;
+        wifiAnswer.SetResult();
+        await wifi;
+
+        controls.SystemToggles = controls.SystemToggles with { TouchpadEnabled = true };
+        now += TimeSpan.FromSeconds(1.2);
+        waits[1].SetResult();
+        Assert.True(SpinWait.SpinUntil(() => viewModel.IsTouchpadEnabled, TimeSpan.FromSeconds(10)));
+        Assert.False(viewModel.IsWifiEnabled);
+    }
+
+    [Fact]
+    public async Task RepeatedClicksOnOneSwitch_GoOutInTurn_AndTheLatestDecides()
+    {
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var firstAnswer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => firstAnswer.Task;
+        var off = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+        var on = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+        // The second waits for the first, so it reads what the first left.
+        Assert.Equal(1, controls.SystemToggleWrites);
+        var shown = new List<bool>();
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.IsTouchpadEnabled)) shown.Add(viewModel.IsTouchpadEnabled);
+        };
+
+        firstAnswer.SetResult();
+        await off;
+        await on;
+
+        Assert.Equal(2, controls.SystemToggleWrites);
+        Assert.True(viewModel.IsTouchpadEnabled);
+        // The first answer never shows: the later click has the last word.
+        Assert.DoesNotContain(false, shown);
+    }
+
+    [Fact]
+    public async Task UnconfirmedSwitchWrite_PutsTheSwitchBack_AndLetsTheNextStatusShowAtOnce()
+    {
+        var controls = new RecordingQuickControlsController { RejectSystemToggle = true };
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var changes = new List<string?>();
+        viewModel.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+
+        await viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+
+        // Still on, and said again, so the switch the click moved goes back.
+        Assert.True(viewModel.IsTouchpadEnabled);
+        Assert.Contains(nameof(MainWindowViewModel.IsTouchpadEnabled), changes);
+        viewModel.ApplyKeyControlsUpdate(new(null, null, false, null, null), null);
+        Assert.False(viewModel.IsTouchpadEnabled);
+    }
+
+    [Fact]
+    public async Task KeyDrawerRead_OvertakenByASwitchWrite_KeepsItsStaleStateToItself()
+    {
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        controls.SystemToggles = controls.SystemToggles with { TouchpadEnabled = false };
+        var answer = new TaskCompletionSource();
+        controls.SystemToggleReadGate = () => answer.Task;
+
+        // A refresh already out when the write starts.
+        var refresh = viewModel.RefreshKeyboardControlsIfOpenAsync();
+        controls.SystemToggleReadGate = null;
+        await viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+        Assert.True(viewModel.IsTouchpadEnabled);
+        answer.SetResult();
+        await refresh;
+
+        Assert.True(viewModel.IsTouchpadEnabled);
+        Assert.Equal("系统开关状态已回读", viewModel.KeyboardControlsStatusText);
+    }
+
+    // S12 review (GPT), P2-1: the official console turned the touchpad back on while this app's "off" was still out,
+    // and said so once. That status was kept off the switch; once the write settles, one look shows the truth.
+    [Fact]
+    public async Task ADifferentStateKeptOffWhileAWriteIsOut_IsLookedAtOnceTheWriteSettles()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<(TimeSpan Delay, TaskCompletionSource Done)>();
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (delay, _) =>
+            {
+                var done = new TaskCompletionSource();
+                lock (waits) waits.Add((delay, done));
+                return done.Task;
+            });
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var answer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => answer.Task;
+        var off = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+
+        viewModel.ApplyKeyControlsUpdate(new(null, null, true, null, null), null);
+        Assert.Empty(waits);
+        answer.SetResult();
+        await off;
+        Assert.False(viewModel.IsTouchpadEnabled);
+
+        // The touchpad really is on again: the look after the settle shows it.
+        controls.SystemToggles = controls.SystemToggles with { TouchpadEnabled = true };
+        var look = Assert.Single(waits);
+        Assert.Equal(TimeSpan.FromSeconds(3.1), look.Delay);
+        now += TimeSpan.FromSeconds(3.1);
+        look.Done.SetResult();
+        Assert.True(SpinWait.SpinUntil(() => viewModel.IsTouchpadEnabled, TimeSpan.FromSeconds(10)));
+    }
+
+    // ... and when the write fails, nothing holds the switch any more, so the look comes at once.
+    [Fact]
+    public async Task ADifferentStateKeptOffWhileAKeyWriteFails_IsLookedAtAtOnce()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<(TimeSpan Delay, TaskCompletionSource Done)>();
+        var controls = new RecordingQuickControlsController { RejectShortcut = true };
+        var viewModel = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (delay, _) =>
+            {
+                var done = new TaskCompletionSource();
+                lock (waits) waits.Add((delay, done));
+                return done.Task;
+            });
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var answer = new TaskCompletionSource();
+        controls.ShortcutWriteGate = () => answer.Task;
+        var off = viewModel.SetFnKeyAsync(false, CancellationToken.None);
+        controls.ShortcutWriteGate = null;
+
+        viewModel.ApplyKeyControlsUpdate(null, new(null, true, null));
+        answer.SetResult();
+        await off;
+
+        controls.Shortcuts = controls.Shortcuts with { FnKeyEnabled = false };
+        var look = Assert.Single(waits);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), look.Delay);
+        look.Done.SetResult();
+        Assert.True(SpinWait.SpinUntil(() => !viewModel.IsFnKeyEnabled, TimeSpan.FromSeconds(10)));
+    }
+
+    // S13 review (GPT), P2: the "off" fails, and the read that follows names Wi-Fi alone. The "on" kept off the
+    // touchpad while the write was out is still owed a look; nothing is sent again.
+    [Fact]
+    public async Task AFailedSwitchWrite_WhoseRereadLeavesTheSwitchOut_LooksOnceMore()
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<(TimeSpan Delay, TaskCompletionSource Done)>();
+        var controls = new RecordingQuickControlsController { RejectSystemToggle = true };
+        var viewModel = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (delay, _) =>
+            {
+                var done = new TaskCompletionSource();
+                lock (waits) waits.Add((delay, done));
+                return done.Task;
+            });
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var answer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => answer.Task;
+        var off = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+
+        viewModel.ApplyKeyControlsUpdate(new(null, null, false, null, null), null);
+        Assert.False(viewModel.IsTouchpadEnabled);
+        // Turned back on with Fn; kept off while the write is out.
+        viewModel.ApplyKeyControlsUpdate(new(null, null, true, null, null), null);
+        controls.SystemToggles = new(true, null, null, null, null);
+        answer.SetResult();
+        await off;
+        Assert.Equal([false], controls.SystemToggleRequests);
+
+        var look = Assert.Single(waits);
+        Assert.Equal(TimeSpan.FromMilliseconds(100), look.Delay);
+        controls.SystemToggles = new(true, false, true, true, true);
+        look.Done.SetResult();
+        Assert.True(SpinWait.SpinUntil(() => viewModel.IsTouchpadEnabled, TimeSpan.FromSeconds(10)));
+        Assert.Equal([false], controls.SystemToggleRequests);
+    }
+
+    // P3: the "off" was already with the hardware layer when "on" was clicked. Its failure, coming back after,
+    // changes neither the status line nor reads again: the newer click has the last word.
+    [Fact]
+    public async Task AnAnswerForAClickAlreadyReplaced_LeavesTheStatusLineAndTheRereadToTheNewerClick()
+    {
+        var controls = new RecordingQuickControlsController { RejectSystemToggleWhen = enabled => !enabled };
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var shown = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.KeyboardControlsStatusText))
+                lock (shown) shown.Add(viewModel.KeyboardControlsStatusText);
+        };
+        var firstAnswer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => firstAnswer.Task;
+        var off = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+        var on = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+        var reads = controls.SystemToggleReads;
+
+        firstAnswer.SetResult();
+        await Task.WhenAll(off, on);
+
+        Assert.Equal([false, true], controls.SystemToggleRequests);
+        Assert.Equal(reads, controls.SystemToggleReads);
+        lock (shown) Assert.DoesNotContain(shown, text => text.Contains("未得到目标状态回读", StringComparison.Ordinal));
+        Assert.Equal("系统开关状态已回读", viewModel.KeyboardControlsStatusText);
+        Assert.True(viewModel.IsTouchpadEnabled);
+    }
+
+    // S13 narrow review (GPT): a failed write's read that names the switch settles what was kept off it, except for
+    // the touchpad, whose field in that merged read may come from Setting/Status alone: it gets one more look.
+    [Theory]
+    [InlineData(SystemToggleControl.Touchpad, 1)]
+    [InlineData(SystemToggleControl.Wifi, 0)]
+    public async Task AFailedWritesRereadThatNamesTheSwitch_SettlesWhatWasKeptOff_ExceptTheTouchpad(
+        SystemToggleControl control, int looks)
+    {
+        var now = new DateTimeOffset(2026, 12, 7, 12, 0, 0, TimeSpan.Zero);
+        var waits = new List<(TimeSpan Delay, TaskCompletionSource Done)>();
+        var controls = new RecordingQuickControlsController { RejectSystemToggle = true };
+        var viewModel = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (delay, _) =>
+            {
+                var done = new TaskCompletionSource();
+                lock (waits) waits.Add((delay, done));
+                return done.Task;
+            });
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var answer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => answer.Task;
+        var off = viewModel.SetSystemToggleAsync(control, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+
+        viewModel.ApplyKeyControlsUpdate(control == SystemToggleControl.Touchpad
+            ? new(null, null, true, null, null)
+            : new(true, null, null, null, null), null);
+        answer.SetResult();
+        await off;
+
+        lock (waits) Assert.Equal(looks, waits.Count);
+    }
+
+    // ... and an old click's own exception, or a read it started that a newer click overtook, leaves the status
+    // line to the newer click.
+    [Fact]
+    public async Task AFailureFromAClickAlreadyReplaced_LeavesTheStatusLineToTheNewerClick()
+    {
+        var controls = new RecordingQuickControlsController
+        {
+            SystemToggleExceptionWhen = enabled => enabled ? null : new TimeoutException("old click timed out")
+        };
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var shown = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.KeyboardControlsStatusText))
+                lock (shown) shown.Add(viewModel.KeyboardControlsStatusText);
+        };
+        var firstAnswer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => firstAnswer.Task;
+        var off = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+        var on = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+
+        firstAnswer.SetResult();
+        await Task.WhenAll(off, on);
+
+        lock (shown) Assert.DoesNotContain(shown, text => text.Contains("old click timed out", StringComparison.Ordinal));
+        Assert.Equal("系统开关状态已回读", viewModel.KeyboardControlsStatusText);
+        Assert.True(viewModel.IsTouchpadEnabled);
+    }
+
+    [Fact]
+    public async Task AFailureRereadOvertakenByANewerClick_LeavesTheStatusLineToIt()
+    {
+        var controls = new RecordingQuickControlsController { RejectSystemToggleWhen = enabled => !enabled };
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var reread = new TaskCompletionSource();
+        controls.SystemToggleReadGate = () => reread.Task;
+        // Refused at once; the read after it is still out when "on" is clicked.
+        var off = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleReadGate = null;
+        var shown = new List<string>();
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainWindowViewModel.KeyboardControlsStatusText))
+                lock (shown) shown.Add(viewModel.KeyboardControlsStatusText);
+        };
+        var on = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+
+        reread.SetException(new TimeoutException("reread timed out"));
+        await Task.WhenAll(off, on);
+
+        lock (shown) Assert.DoesNotContain(shown, text => text.Contains("reread timed out", StringComparison.Ordinal));
+        Assert.Equal("系统开关状态已回读", viewModel.KeyboardControlsStatusText);
+        Assert.True(viewModel.IsTouchpadEnabled);
+    }
+
+    // P2-2: a refresh already out took the touchpad as on; meanwhile the official console turned it off and said
+    // so. The refresh's older answer for the touchpad stays to itself; the Wi-Fi it brought still shows.
+    [Fact]
+    public async Task ASlowDrawerRead_DoesNotPutBackAStatusThatCameWhileItWasOut()
+    {
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        controls.SystemToggles = controls.SystemToggles with { WifiEnabled = false };
+        var answer = new TaskCompletionSource();
+        controls.SystemToggleReadGate = () => answer.Task;
+        var refresh = viewModel.RefreshKeyboardControlsIfOpenAsync();
+        controls.SystemToggleReadGate = null;
+
+        viewModel.ApplyKeyControlsUpdate(new(null, null, false, null, null), null);
+        Assert.False(viewModel.IsTouchpadEnabled);
+        answer.SetResult();
+        await refresh;
+
+        Assert.False(viewModel.IsTouchpadEnabled);
+        Assert.False(viewModel.IsWifiEnabled);
+    }
+
+    // P2-3: an answer that names Wi-Fi alone does not take away the switches already shown.
+    [Fact]
+    public async Task APartialReadback_KeepsTheSwitchesAlreadyShown()
+    {
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        Assert.True(viewModel.SupportsTouchpadToggle);
+
+        controls.SystemToggles = new(false, null, null, null, null);
+        await viewModel.RefreshKeyboardControlsIfOpenAsync();
+
+        Assert.False(viewModel.IsWifiEnabled);
+        Assert.True(viewModel.SupportsTouchpadToggle);
+        Assert.True(viewModel.IsTouchpadEnabled);
+        Assert.True(viewModel.SupportsWebcamToggle);
+        Assert.True(viewModel.SupportsCopilotKeyToggle);
+    }
+
+    // P3-1: off, on, off in quick succession while the first is out. The middle click was replaced before its turn
+    // came, so it is never sent; the last one reads what the first left.
+    [Fact]
+    public async Task AClickReplacedWhileWaitingItsTurn_IsNotSent()
+    {
+        var controls = new RecordingQuickControlsController();
+        var viewModel = CreateViewModel(quickControlsController: controls);
+        await viewModel.OpenKeyboardControlsAsync(CancellationToken.None);
+        var firstAnswer = new TaskCompletionSource();
+        controls.SystemToggleWriteGate = () => firstAnswer.Task;
+        var first = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+        controls.SystemToggleWriteGate = null;
+        var second = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+        var third = viewModel.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
+
+        firstAnswer.SetResult();
+        await Task.WhenAll(first, second, third);
+
+        Assert.Equal([false, false], controls.SystemToggleRequests);
+        Assert.False(viewModel.IsTouchpadEnabled);
     }
 
     [Fact]
@@ -4026,6 +6220,200 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task WakeAndUnlockShareOnePendingCoolerCheck()
+    {
+        var controls = new RecordingQuickControlsController { LiquidConnected = true, LiquidCanControl = true };
+        var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = CreateViewModel(quickControlsController: controls, verificationDelay: (_, _) => delay.Task);
+        var wake = vm.OnLiquidCoolingWakeAsync("resume");
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        delay.SetResult();
+        await wake;
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        Assert.Equal(1, controls.LiquidLinkReads);
+    }
+
+    [Fact]
+    public async Task CoolerFailedStatusReadHidesOldPumpAndFanUntilAnotherReadSucceeds()
+    {
+        var controls = new RecordingQuickControlsController { LiquidConnected = true, LiquidCanControl = true };
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.OpenLiquidCoolingAsync(default);
+        controls.LiquidReadFails = true;
+        await vm.RefreshLiquidCoolingStatusAsync(default);
+        Assert.Equal("状态未知", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("状态未知", vm.LiquidCoolingFanStatusText);
+        Assert.Equal("状态未知", vm.LiquidCoolingPumpStatusText);
+        Assert.False(vm.CanConnectLiquidCooling);
+        controls.LiquidReadFails = false;
+        await vm.RefreshLiquidCoolingStatusAsync(default);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task CoolerStartup_WithWindowsDownAndAutoOff_OffersConnectAndClearsStaleReadings()
+    {
+        bool windows = false;
+        var controls = new RecordingQuickControlsController { WindowsLink = () => windows, OnCoolerConnect = () => windows = true };
+        var vm = CreateViewModel(quickControlsController: controls, settings: new ApplicationSettings(AutoConnectLiquidCooling: false));
+        await vm.TryAutoConnectLiquidCoolingAsync(default);
+        await vm.RefreshLiquidCoolingStatusAsync(default); // another OEM "connected" packet
+        Assert.Equal("未连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("未连接", vm.LiquidCoolingFanStatusText);
+        Assert.Equal("未连接", vm.LiquidCoolingPumpStatusText);
+        Assert.True(vm.CanConnectLiquidCooling);
+        Assert.False(vm.CanControlLiquidCoolingStrategy);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        await vm.ConnectLiquidCoolingAsync(default);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+        Assert.False(vm.CanConnectLiquidCooling);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("已开启", vm.LiquidCoolingPumpStatusText);
+    }
+
+    [Fact]
+    public async Task CoolerStartup_UnknownWindowsLinkKeepsLabelledOemReadings()
+    {
+        var controls = new RecordingQuickControlsController { WindowsLink = () => null };
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.TryAutoConnectLiquidCoolingAsync(default);
+        Assert.Equal("官方报告已连接，蓝牙未确认", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("60%", vm.LiquidCoolingFanStatusText);
+        Assert.Equal("已开启", vm.LiquidCoolingPumpStatusText);
+        Assert.False(vm.CanConnectLiquidCooling);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+    }
+
+    [Fact]
+    public async Task ManualDisconnectWithLingeringBluetoothLinkAllowsImmediateConnection()
+    {
+        var controls = new RecordingQuickControlsController { WindowsLink = () => true };
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.OpenLiquidCoolingAsync(default);
+        await vm.DisconnectLiquidCoolingAsync(default);
+        Assert.Equal("未连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("未连接", vm.LiquidCoolingFanStatusText);
+        Assert.Equal("未连接", vm.LiquidCoolingPumpStatusText);
+        Assert.True(vm.CanConnectLiquidCooling);
+        await vm.ConnectLiquidCoolingAsync(default);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+    }
+
+    [Theory]
+    [InlineData("BluetoothLE#BluetoothLEprivate-id", true)]
+    [InlineData("other-private-id", false)]
+    public async Task CoolerLogsOnlyEndpointTypeOnce(string id, bool endpoint)
+    {
+        var controls = new RecordingQuickControlsController();
+        await controls.SelectLiquidCoolingDeviceAsync(id, default);
+        var log = new List<string>();
+        var vm = CreateViewModel(quickControlsController: controls, diagnostic: (kind, line) =>
+        {
+            if (kind == "water-link") log.Add(line);
+        });
+        await vm.OpenLiquidCoolingAsync(default);
+        await vm.OpenLiquidCoolingAsync(default);
+        Assert.Single(log, line => line == $"BluetoothLE endpoint={endpoint}");
+        Assert.DoesNotContain(log, line => line.Contains(id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task DeferredCoolerPreflightRetriesAfterCooldownWithoutRepeatingSentCommands()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var controls = new RecordingQuickControlsController { WindowsLink = () => false, RejectCoolerPreflight = true };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now);
+        await vm.OpenLiquidCoolingAsync(default);
+        controls.RejectCoolerPreflight = false;
+        await vm.OpenLiquidCoolingAsync(default);
+        Assert.Equal(1, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        now += TimeSpan.FromSeconds(31);
+        await vm.RefreshLiquidCoolingRecoveryAsync(default);
+        await vm.OpenLiquidCoolingAsync(default);
+        Assert.Equal(2, controls.CoolerPreflights);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HealthyDrawerReadAfterScanRearmsOnlyTheUnchangedSelection(bool draft)
+    {
+        bool link = true;
+        var controls = new RecordingQuickControlsController { WindowsLink = () => link };
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.OpenLiquidCoolingAsync(default);
+        await vm.ScanLiquidCoolingDevicesAsync(default);
+        if (draft) vm.SelectedLiquidCoolingDeviceId = "CoolingSystem LCT21001 (31:09)";
+        await vm.OpenLiquidCoolingAsync(default);
+        link = false;
+        await vm.OpenLiquidCoolingAsync(default);
+        Assert.Equal(draft ? 0 : 1, controls.LiquidConnectCalls);
+    }
+
+    [Fact]
+    public async Task StaleCoolerRepairsOnceAcrossTriggersAndLogsOnlyChangedPeriodicReadings()
+    {
+        bool windows = false;
+        var now = DateTimeOffset.UtcNow;
+        var log = new List<string>();
+        var controls = new RecordingQuickControlsController { WindowsLink = () => windows };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask, diagnostic: (kind, line) => { if (kind == "water-link") log.Add(line); });
+        await vm.TryAutoConnectLiquidCoolingAsync(default);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+        controls.LiquidReadFails = true;
+        await vm.RefreshLiquidCoolingStatusAsync(default);
+        controls.LiquidReadFails = false;
+        await vm.OpenLiquidCoolingAsync(default);
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        await vm.OnLiquidCoolingWakeAsync("GCU reconnected");
+        now += TimeSpan.FromSeconds(31);
+        await vm.RefreshLiquidCoolingRecoveryAsync(default);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+        Assert.True(vm.CanConnectLiquidCooling);
+        Assert.DoesNotContain(log, line => line.StartsWith("periodic:", StringComparison.Ordinal));
+        foreach (var trigger in new[] { "startup", "drawer", "unlock", "GCU reconnected" })
+            Assert.Contains(log, line => line == trigger + ": GCU=True; Windows=False");
+        windows = true;
+        now += TimeSpan.FromSeconds(31);
+        await vm.RefreshLiquidCoolingRecoveryAsync(default);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Contains("periodic: GCU=True; Windows=True", log);
+        windows = false;
+        now += TimeSpan.FromSeconds(31);
+        await vm.RefreshLiquidCoolingRecoveryAsync(default);
+        Assert.Equal(2, controls.LiquidConnectCalls);
+    }
+
+    [Fact]
+    public async Task UserDisconnectSurvivesPreferenceToggleDrawerWakeAndPeriodicChecksUntilExplicitConnect()
+    {
+        var controls = new RecordingQuickControlsController();
+        var vm = CreateViewModel(quickControlsController: controls, verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.OpenLiquidCoolingAsync(default);
+        await vm.DisconnectLiquidCoolingAsync(default);
+        controls.LiquidConnected = true; // stale OEM state returns
+        bool windows = false;
+        controls.WindowsLink = () => windows;
+        controls.OnCoolerConnect = () => windows = true;
+        vm.IsLiquidCoolingAutoConnectEnabled = false;
+        vm.IsLiquidCoolingAutoConnectEnabled = true;
+        await vm.OnLiquidCoolingWakeAsync("display on");
+        await vm.TryAutoConnectLiquidCoolingAsync(default);
+        await vm.OpenLiquidCoolingAsync(default);
+        await vm.RefreshLiquidCoolingRecoveryAsync(default);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        Assert.True(vm.CanConnectLiquidCooling);
+        await vm.ConnectLiquidCoolingAsync(default);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+    }
+
+    [Fact]
     public async Task LiquidCooling_UnknownPermissionAllowsOnlyManualConnectionAndDisconnection()
     {
         var controls = new RecordingQuickControlsController { LiquidConnected = false, LiquidCanControl = null };
@@ -4099,7 +6487,12 @@ public sealed class MainWindowViewModelTests
         controls.LiquidConnected = true;
         await viewModel.RefreshLiquidCoolingStatusAsync(CancellationToken.None);
         Assert.Equal("40%", viewModel.LiquidCoolingFanStatusText);
-        Assert.Equal("运行中", viewModel.LiquidCoolingPumpStatusText);
+        Assert.Equal("已开启", viewModel.LiquidCoolingPumpStatusText);
+
+        // The pump card reports the official setting, so a zero value reads as switched off, not as stopped.
+        controls.LiquidPumpDuty = 0;
+        await viewModel.RefreshLiquidCoolingStatusAsync(CancellationToken.None);
+        Assert.Equal("已关闭", viewModel.LiquidCoolingPumpStatusText);
     }
 
     [Fact]
@@ -4188,6 +6581,330 @@ public sealed class MainWindowViewModelTests
         var resumed = await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
         Assert.False(resumed.Succeeded);
         Assert.Equal(0, controls.LiquidConnectCalls);
+    }
+
+    // A disconnect that did not happen takes nothing away: the cooler is still connected, so the reconnect after
+    // a later unexpected drop works as it did before the click.
+    [Fact]
+    public async Task ManualDisconnectThatFails_LeavesAutomaticConnectionAsItWas()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var controls = new RecordingQuickControlsController
+        {
+            DisconnectRejection = ControlResult.Rejected("断开命令发送后未得到已断开状态。")
+        };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("断开未完成，水冷仍处于连接状态。", vm.LiquidCoolingStatusText);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+
+        controls.LiquidConnected = false;
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        now += TimeSpan.FromSeconds(3);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+        Assert.True(vm.IsLiquidCoolingConnected);
+    }
+
+    // No reply says whether the disconnect happened. Automatic connection stays paused, and the status says how
+    // to resume it.
+    [Fact]
+    public async Task ManualDisconnectWithoutAnAnswer_KeepsAutomaticConnectionPausedAndSaysSo()
+    {
+        var controls = new RecordingQuickControlsController { DisconnectException = new TimeoutException("no reply") };
+        var vm = CreateViewModel(quickControlsController: controls, verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.OpenLiquidCoolingAsync(CancellationToken.None);
+        controls.PartialLiquidReply = true;
+
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。", vm.LiquidCoolingStatusText);
+
+        controls.PartialLiquidReply = false;
+        controls.LiquidConnected = false;
+        await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        Assert.Equal(0, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+    }
+
+    // The GCU still says connected, but Windows now says the link is down. That is not "still connected": the
+    // disconnect stays unconfirmed, and nothing connects or repairs the link on its own.
+    [Fact]
+    public async Task ManualDisconnectThatFailsWhileWindowsSaysTheLinkIsDown_StaysPaused()
+    {
+        var now = DateTimeOffset.UtcNow;
+        bool? windows = true;
+        var controls = new RecordingQuickControlsController
+        {
+            WindowsLink = () => windows,
+            DisconnectRejection = ControlResult.Rejected("断开命令发送后未得到已断开状态。")
+        };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.OpenLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+
+        windows = false;
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。", vm.LiquidCoolingStatusText);
+
+        await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        for (var tick = 0; tick < 2; tick++)
+        {
+            now += TimeSpan.FromSeconds(31);
+            await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        }
+        Assert.Equal(0, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+    }
+
+    // The disconnect was sent but not confirmed: the GCU still says connected and Windows cannot tell. That is not
+    // "still connected", so automatic connection stays paused. When Windows then says the link is down while the
+    // GCU still says connected, nothing connects the cooler again.
+    [Fact]
+    public async Task ManualDisconnectWithTheLinkUnknown_StaysPausedWhenWindowsLaterSaysDown()
+    {
+        var now = DateTimeOffset.UtcNow;
+        bool? windows = true;
+        var controls = new RecordingQuickControlsController
+        {
+            WindowsLink = () => windows,
+            DisconnectRejection = ControlResult.Rejected("断开命令发送后未得到已断开状态。")
+        };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.OpenLiquidCoolingAsync(CancellationToken.None);
+
+        windows = null;
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。", vm.LiquidCoolingStatusText);
+
+        windows = false;
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        for (var tick = 0; tick < 2; tick++)
+        {
+            now += TimeSpan.FromSeconds(31);
+            await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        }
+        await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal(0, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+    }
+
+    // A disconnect refused before anything was sent changed nothing. The refusal is shown, and automatic connection
+    // stays as it was, even where Windows cannot tell whether the link is up.
+    [Fact]
+    public async Task ManualDisconnectRefusedBeforeSending_LeavesAutomaticConnectionAsItWas()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var controls = new RecordingQuickControlsController
+        {
+            WindowsLink = () => null,
+            DisconnectRejection = ControlResult.Rejected("当前水冷状态不允许连接操作，未发送命令。") with { NoCommandIssued = true }
+        };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("当前水冷状态不允许连接操作，未发送命令。", vm.LiquidCoolingStatusText);
+
+        controls.LiquidConnected = false;
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        now += TimeSpan.FromSeconds(3);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+    }
+
+    // Refused before anything was sent, with a follow-up read that says nothing about the link: automatic
+    // reconnection still gets back what it held. Once periodic reads find the cooler again, its next drop is
+    // reconnected with no other check in between.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualDisconnectRefusedBeforeSendingWithoutAnAnswer_KeepsWatchingTheCooler(bool readFails)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var controls = new RecordingQuickControlsController
+        {
+            DisconnectRejection = ControlResult.Rejected("GCU 未返回水冷状态，未发送连接命令。") with { NoCommandIssued = true }
+        };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+
+        if (readFails) controls.LiquidReadFails = true;
+        else controls.PartialLiquidReply = true;
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("GCU 未返回水冷状态，未发送连接命令。", vm.LiquidCoolingStatusText);
+
+        controls.LiquidReadFails = false;
+        controls.PartialLiquidReply = false;
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        controls.LiquidConnected = false;
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        now += TimeSpan.FromSeconds(3);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        Assert.Equal(1, controls.LiquidConnectCalls);
+    }
+
+    // The cooler was plainly disconnected, and the layer confirms the connect. The reply read after it lacks the
+    // connection fields: the confirmation stands, and a later unexpected drop is reconnected.
+    [Fact]
+    public async Task ConnectConfirmedByTheLayer_StandsAgainstAFollowUpReplyWithoutConnectionFields()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var controls = new RecordingQuickControlsController { LiquidConnected = false };
+        controls.OnRecover = () => controls.PartialLiquidReply = true;
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.OpenLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("未连接", vm.LiquidCoolingConnectionStatusText);
+
+        await vm.ConnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("Windows 与官方服务均报告水冷已连接。", vm.LiquidCoolingStatusText);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("60%", vm.LiquidCoolingFanStatusText);
+
+        controls.OnRecover = null;
+        controls.PartialLiquidReply = false;
+        controls.LiquidConnected = false;
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        now += TimeSpan.FromSeconds(3);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        Assert.Equal(2, controls.LiquidConnectCalls);
+    }
+
+    // A failed disconnect after an earlier one that worked puts back what the earlier one left: automatic
+    // connection stays off, and a healthy check after a wake does not turn it back on.
+    [Fact]
+    public async Task ManualDisconnectThatFailsAfterAnEarlierOne_KeepsAutomaticConnectionOff()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var controls = new RecordingQuickControlsController();
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask);
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("设备已断开", vm.LiquidCoolingStatusText);
+
+        // Connected again from somewhere else; this time the disconnect does not happen.
+        controls.LiquidConnected = true;
+        controls.DisconnectRejection = ControlResult.Rejected("断开命令发送后未得到已断开状态。");
+        await vm.DisconnectLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("断开未完成，水冷仍处于连接状态。", vm.LiquidCoolingStatusText);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        controls.LiquidConnected = false;
+        for (var tick = 0; tick < 3; tick++)
+        {
+            now += TimeSpan.FromSeconds(3);
+            await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        }
+        Assert.Equal(0, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+    }
+
+    // A connect command that fails is reported as a failed command. The state is read once more and shown as found,
+    // not marked unreadable, and the command is not sent again.
+    [Fact]
+    public async Task AutomaticConnectWhoseCommandFails_ReportsTheCommandAndShowsTheStateRead()
+    {
+        var controls = new RecordingQuickControlsController
+        {
+            LiquidConnected = false,
+            RecoverException = new TimeoutException("GCU 未响应")
+        };
+        var vm = CreateViewModel(quickControlsController: controls, verificationDelay: (_, _) => Task.CompletedTask);
+
+        var result = await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal("水冷连接命令失败：GCU 未响应", vm.LiquidCoolingStatusText);
+        Assert.Equal("未连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal(1, controls.CoolerPreflights);
+        Assert.True(vm.CanConnectLiquidCooling);
+    }
+
+    // When the read after a failed command fails too, the command's own message stays and the link shows as
+    // unknown, not as what was there before the command.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConnectWhoseCommandAndFollowUpReadBothFail_KeepsTheCommandMessage(bool manual)
+    {
+        var controls = new RecordingQuickControlsController
+        {
+            LiquidConnected = false,
+            RecoverException = new TimeoutException("GCU 未响应")
+        };
+        controls.OnRecover = () => controls.LiquidReadFails = true;
+        var vm = CreateViewModel(quickControlsController: controls, verificationDelay: (_, _) => Task.CompletedTask);
+        if (manual)
+        {
+            await vm.OpenLiquidCoolingAsync(CancellationToken.None);
+            await vm.ConnectLiquidCoolingAsync(CancellationToken.None);
+        }
+        else Assert.False((await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None)).Succeeded);
+
+        Assert.Equal("水冷连接命令失败：GCU 未响应", vm.LiquidCoolingStatusText);
+        Assert.Equal("状态未知", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("状态未知", vm.LiquidCoolingFanStatusText);
+        Assert.Equal(1, controls.CoolerPreflights);
+    }
+
+    // GCU replies without the connection fields say nothing about the link. The last plain answer for the same
+    // cooler stays on screen with its readings, and no trigger connects or repairs on such a reply.
+    [Fact]
+    public async Task RepliesWithoutConnectionFields_KeepTheLastAnswerAndNeverConnect()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var log = new List<string>();
+        var controls = new RecordingQuickControlsController { WindowsLink = () => true };
+        var vm = CreateViewModel(quickControlsController: controls, utcNow: () => now,
+            verificationDelay: (_, _) => Task.CompletedTask,
+            diagnostic: (kind, line) => { if (kind == "water-status") log.Add(line); });
+        await vm.OpenLiquidCoolingAsync(CancellationToken.None);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+
+        controls.PartialLiquidReply = true;
+        await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+        await vm.OnLiquidCoolingWakeAsync("display on");
+        for (var tick = 0; tick < 2; tick++)
+        {
+            now += TimeSpan.FromSeconds(31);
+            await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(0, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        Assert.Equal("已连接", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("60%", vm.LiquidCoolingFanStatusText);
+        Assert.Equal("已开启", vm.LiquidCoolingPumpStatusText);
+        Assert.Single(log, line => line.StartsWith("reply without connection fields", StringComparison.Ordinal));
+    }
+
+    // With no earlier answer, such a reply leaves the link unknown. Windows reports the link up, and still nothing
+    // is sent: the cooler may well be connected.
+    [Fact]
+    public async Task FirstReplyWithoutConnectionFields_IsUnconfirmedAndSendsNothing()
+    {
+        var controls = new RecordingQuickControlsController { WindowsLink = () => true, PartialLiquidReply = true };
+        var vm = CreateViewModel(quickControlsController: controls, verificationDelay: (_, _) => Task.CompletedTask);
+
+        await vm.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+        await vm.OnLiquidCoolingWakeAsync("unlock");
+        await vm.RefreshLiquidCoolingRecoveryAsync(CancellationToken.None);
+
+        Assert.Equal(0, controls.CoolerPreflights);
+        Assert.Equal(0, controls.LiquidConnectCalls);
+        Assert.Equal("连接状态未确认", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal("状态未知", vm.LiquidCoolingFanStatusText);
     }
 
     [Fact]
@@ -4686,7 +7403,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(1, dynamic.Prepares);
         Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3100), frequency.LastApplied);
 
-        // Checked now: an echo goes back to the ordinary recheck without touching the dynamic layer.
+        // A later echo starts no check and leaves the dynamic layer alone.
         Assert.True(await viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None));
         Assert.Equal(1, dynamic.Prepares);
     }
@@ -4699,17 +7416,18 @@ public sealed class MainWindowViewModelTests
         var hold = new TaskCompletionSource();
         var delays = 0;
         var viewModel = await CreateDynamicSyncViewModelAsync(dynamic, frequency,
-            verificationDelay: (_, _) => Interlocked.Increment(ref delays) == 1 ? hold.Task : Task.CompletedTask);
+            verificationDelay: (_, _) => Interlocked.Increment(ref delays) == 1 ? hold.Task : Task.CompletedTask,
+            readInitialMode: false);
 
-        // An echo is pending in its settle wait when the start-up resync for the same mode arrives.
-        var echo = viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None);
+        // The first report of Office is pending in its settle wait when the start-up resync for it arrives.
+        var observed = viewModel.ObservePlatformModeAsync(new(PlatformMode.Office), CancellationToken.None);
         var resync = viewModel.SynchronizeControlSessionAsync(CancellationToken.None);
         Assert.False(resync.IsCompleted);
         hold.SetResult();
 
-        // The merged resync made the pending one restore the dynamic layer, which failed.
+        // The resync waits for the pending check, which had to restore the dynamic layer and failed.
         Assert.False(await resync);
-        Assert.False(await echo);
+        Assert.False(await observed);
         Assert.Equal(1, dynamic.Prepares);
         Assert.Null(frequency.LastApplied);
     }
@@ -4781,7 +7499,8 @@ public sealed class MainWindowViewModelTests
         FakeDynamicPower dynamic,
         RecordingFrequencyLimitController frequency,
         Task<bool>? dynamicStartupCheck = null,
-        Func<TimeSpan, CancellationToken, Task>? verificationDelay = null)
+        Func<TimeSpan, CancellationToken, Task>? verificationDelay = null,
+        bool readInitialMode = true)
     {
         var settings = new ApplicationSettings(PerformanceProfiles:
             new Dictionary<string, PerformanceProfileSettings>
@@ -4798,7 +7517,7 @@ public sealed class MainWindowViewModelTests
             verificationDelay: verificationDelay ?? ((_, _) => Task.CompletedTask),
             settings: settings,
             experiments: new ExperimentalControlsViewModel(dynamic, dynamicStartupCheck: dynamicStartupCheck));
-        await viewModel.InitializePlatformModeAsync(CancellationToken.None);
+        if (readInitialMode) await viewModel.InitializePlatformModeAsync(CancellationToken.None);
         return viewModel;
     }
 
@@ -4863,6 +7582,8 @@ public sealed class MainWindowViewModelTests
         private readonly Dictionary<(bool Ac, Guid Setting), uint> values = [];
         public Guid Scheme { get; } = Guid.Parse("5b6a1f0e-58a4-4c9b-9f0e-2c8d7a6b5c4d");
         public bool FailNextAcWrite { get; set; }
+        // Values written through the API; Set and SetAc stand for something else and are not counted.
+        public int Writes { get; private set; }
 
         public void SetAc(uint mhz)
         {
@@ -4891,9 +7612,14 @@ public sealed class MainWindowViewModelTests
                 FailNextAcWrite = false;
                 throw new IOException("Injected failure restoring the dynamic cap.");
             }
+            Writes++;
             values[(true, setting)] = value;
         }
-        public void WriteDcValue(Guid scheme, Guid subgroup, Guid setting, uint value) => values[(false, setting)] = value;
+        public void WriteDcValue(Guid scheme, Guid subgroup, Guid setting, uint value)
+        {
+            Writes++;
+            values[(false, setting)] = value;
+        }
         public void SetActiveScheme(Guid scheme) { }
     }
 
@@ -4942,7 +7668,8 @@ public sealed class MainWindowViewModelTests
         ExperimentalControlsViewModel? experiments = null,
         Action<string, string>? diagnostic = null,
         ProcessorCoreClasses? processorCoreClasses = null,
-        OfficialFrontendExit? officialFrontendExit = null) =>
+        OfficialFrontendExit? officialFrontendExit = null,
+        Func<long>? clickClock = null) =>
         new(
             CreateDashboard(),
             settings ?? new ApplicationSettings(),
@@ -4965,7 +7692,8 @@ public sealed class MainWindowViewModelTests
             experiments: experiments,
             diagnostic: diagnostic,
             processorCoreClasses: processorCoreClasses,
-            officialFrontendExit: officialFrontendExit);
+            officialFrontendExit: officialFrontendExit,
+            clickClock: clickClock);
 
     private sealed class FakeOfficialFrontends(params OfficialFrontendProcess[] initial) : IOfficialFrontendProcesses
     {
@@ -5185,6 +7913,8 @@ public sealed class MainWindowViewModelTests
             platformModeController: platform, frequencyLimitController: frequency,
             verificationDelay: (_, _) => Task.CompletedTask);
         await vm.InitializePlatformModeAsync(CancellationToken.None);
+        // The switch is turned off as a click does it: it was on before.
+        vm.IsProcessorFrequencyLimitEnabled = true;
         vm.IsProcessorFrequencyLimitEnabled = false;
         await vm.ApplyPerformancePolicyAsync(CancellationToken.None);
         Assert.Equal(0, frequency.ExplicitDisablePreparations);
@@ -5229,13 +7959,31 @@ public sealed class MainWindowViewModelTests
         public List<ProcessorFrequencyLimitPolicy> AppliedPolicies { get; } = [];
         public Func<ProcessorFrequencyLimitPolicy, Task>? BeforeApply { get; init; }
         public ProcessorFrequencyLimitPolicy? OverrideOnSecondReadAfterApply { get; init; }
+        // Throws once on that read after the last apply, after any override above.
+        public int? ThrowOnReadAfterApply { get; init; }
+        private bool throwUsed;
         public int ExplicitDisablePreparations { get; private set; }
         public ControlResult ExplicitDisableResult { get; init; } = new(true, "ok");
+        public ProcessorFrequencyLimitPolicy Current => current;
+        // What Windows held before this app wrote, as the recovery record keeps it; null when it holds nothing.
+        public ProcessorFrequencyLimitPolicy? Original { get; set; }
+        public int Releases { get; private set; }
 
         public ValueTask<ControlResult> PrepareForExplicitDisableAsync(CancellationToken cancellationToken)
         {
             ExplicitDisablePreparations++;
             return ValueTask.FromResult(ExplicitDisableResult);
+        }
+
+        public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken cancellationToken)
+        {
+            Releases++;
+            if (Original is { } original)
+            {
+                current = original;
+                Original = null;
+            }
+            return ValueTask.FromResult(new ControlResult(true, "ok"));
         }
 
         public ValueTask<ProcessorFrequencyLimitPolicy> ReadAsync(CancellationToken cancellationToken)
@@ -5245,6 +7993,11 @@ public sealed class MainWindowViewModelTests
             {
                 current = OverrideOnSecondReadAfterApply;
                 overrideUsed = true;
+            }
+            if (LastApplied is not null && readsAfterApply == ThrowOnReadAfterApply && !throwUsed)
+            {
+                throwUsed = true;
+                throw new InvalidOperationException("simulated read failure");
             }
             return ValueTask.FromResult(current);
         }
@@ -5256,6 +8009,7 @@ public sealed class MainWindowViewModelTests
             if (BeforeApply is not null) await BeforeApply(policy);
             LastApplied = policy;
             AppliedPolicies.Add(policy);
+            Original ??= current;
             current = policy;
             readsAfterApply = 0;
             return new ControlResult(true, "ok");
@@ -5301,16 +8055,22 @@ public sealed class MainWindowViewModelTests
     private sealed class RecordingPlatformModeController(PlatformModeSelection? current) : IPlatformModeController
     {
         private PlatformModeSelection? current = current;
+        public PlatformModeSelection? Current => current;
         public PlatformModeSelection? LastApplied { get; private set; }
         public int ApplyCalls { get; private set; }
         public bool RejectApply { get; init; }
         public bool ThrowOnRead { get; init; }
+        // Replaces the reads from then on, to hold or fail one.
+        public Func<CancellationToken, Task<PlatformModeSelection?>>? ReadOverride { get; set; }
+        // Runs after each mode set that succeeded, as firmware reloading a profile's values would.
+        public Action? AfterApply { get; set; }
 
         public void SetExternal(PlatformModeSelection selection) => current = selection;
 
         public ValueTask<PlatformModeSelection?> ReadPlatformModeAsync(CancellationToken cancellationToken)
         {
             if (ThrowOnRead) throw new InvalidOperationException("simulated read failure");
+            if (ReadOverride is { } read) return new(read(cancellationToken));
             return ValueTask.FromResult<PlatformModeSelection?>(current);
         }
 
@@ -5322,6 +8082,7 @@ public sealed class MainWindowViewModelTests
             LastApplied = selection;
             if (RejectApply) return ValueTask.FromResult(ControlResult.Rejected("simulated mode failure"));
             current = selection;
+            AfterApply?.Invoke();
             return ValueTask.FromResult(new ControlResult(true, "ok"));
         }
     }
@@ -5540,11 +8301,18 @@ public sealed class MainWindowViewModelTests
         public SystemToggleControl? LastSystemToggle { get; private set; }
         public SystemToggleState SystemToggles { get; set; } = new(true, false, true, true, true);
         public bool KeepStaleSystemReadbackAfterWrite { get; init; }
+        public bool RejectSystemToggle { get; set; }
         public int? LastBatteryChargeLimitPercent { get; private set; }
         public bool LiquidConnected { get; set; } = true;
+        public bool RejectCoolerPreflight { get; set; }
+        public int CoolerPreflights { get; private set; }
+        public Func<bool?>? WindowsLink { get; set; }
+        public Action? OnCoolerConnect { get; set; }
+        public int LiquidLinkReads { get; private set; }
         public bool? LiquidCanControl { get; set; } = true;
         public bool EmptyLiquidDiscovery { get; init; }
         public int LiquidFanDuty { get; set; } = 60;
+        public int LiquidPumpDuty { get; set; } = 90;
         public LiquidCoolingFanMode LiquidFanMode { get; private set; } = LiquidCoolingFanMode.Balanced;
         public List<LiquidCoolingFanMode> LiquidFanRequests { get; } = [];
         public bool RejectLiquidFan { get; init; }
@@ -5558,11 +8326,23 @@ public sealed class MainWindowViewModelTests
             new("CoolingSystem LCT21001 (31:09)")
         ];
 
-        public ValueTask<ShortcutState?> ReadShortcutsAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult<ShortcutState?>(new(true, true, true));
+        public ShortcutState Shortcuts { get; set; } = new(true, true, true);
 
-        public ValueTask<SystemToggleState?> ReadSystemTogglesAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult<SystemToggleState?>(SystemToggles);
+        public ValueTask<ShortcutState?> ReadShortcutsAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult<ShortcutState?>(Shortcuts);
+
+        public int SystemToggleReads { get; private set; }
+
+        // A read takes the state as it is when it goes out, however long its answer takes.
+        public async ValueTask<SystemToggleState?> ReadSystemTogglesAsync(CancellationToken cancellationToken)
+        {
+            SystemToggleReads++;
+            var state = SystemToggles;
+            if (SystemToggleReadGate is { } gate) await gate();
+            return state;
+        }
+
+        public Func<Task>? SystemToggleReadGate { get; set; }
 
         public PowerSettingsState? PowerSettings { get; init; } = new(true, true, false, true, true, 30, 80);
 
@@ -5598,11 +8378,26 @@ public sealed class MainWindowViewModelTests
                 ? ValueTask.FromException<DisplayFeatureState?>(exception)
                 : ValueTask.FromResult(DisplayFeatures);
 
+        public bool LiquidReadFails { get; set; }
+        // A GCU reply without the connection fields: it says nothing about the link.
+        public bool PartialLiquidReply { get; set; }
+        public ControlResult? DisconnectRejection { get; set; }
+        public Exception? DisconnectException { get; set; }
+        public Exception? RecoverException { get; set; }
+        public Action? OnRecover { get; set; }
         public ValueTask<LiquidCoolingState?> ReadLiquidCoolingAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult<LiquidCoolingState?>(new(LiquidConnected, LiquidConnected ? "Connected" : "Disconnected",
-                LiquidFanMode, LiquidCoolingPumpMode.Maximum, LiquidConnected ? LiquidFanDuty : 0,
-                LiquidConnected ? 90 : 0, EmptyLiquidDiscovery ? [] : LiquidDevices, SelectedLiquidDeviceId,
-                "CoolingSystem LCT22002 v2.0.0.4", LiquidCanControl, LiquidPriming, true));
+            LiquidReadFails ? ValueTask.FromException<LiquidCoolingState?>(new TimeoutException()) :
+            PartialLiquidReply ? ValueTask.FromResult<LiquidCoolingState?>(new(false, null,
+                LiquidFanMode, LiquidCoolingPumpMode.Maximum, LiquidFanDuty, LiquidPumpDuty,
+                EmptyLiquidDiscovery ? [] : LiquidDevices, SelectedLiquidDeviceId,
+                "CoolingSystem LCT22002 v2.0.0.4", LiquidCanControl, LiquidPriming, true) { HasConnectionReadback = false }) :
+            ValueTask.FromResult<LiquidCoolingState?>(PlainLiquidReply());
+
+        // A reply with the connection fields.
+        private LiquidCoolingState PlainLiquidReply() => new(LiquidConnected, LiquidConnected ? "Connected" : "Disconnected",
+            LiquidFanMode, LiquidCoolingPumpMode.Maximum, LiquidConnected ? LiquidFanDuty : 0,
+            LiquidConnected ? LiquidPumpDuty : 0, EmptyLiquidDiscovery ? [] : LiquidDevices, SelectedLiquidDeviceId,
+            "CoolingSystem LCT22002 v2.0.0.4", LiquidCanControl, LiquidPriming, true);
 
         public ValueTask<LiquidCoolingState?> ScanLiquidCoolingDevicesAsync(CancellationToken cancellationToken)
         {
@@ -5610,14 +8405,30 @@ public sealed class MainWindowViewModelTests
             return ReadLiquidCoolingAsync(cancellationToken);
         }
 
-        public ValueTask<ControlResult> SetShortcutAsync(ShortcutControl control, bool enabled, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(new ControlResult(true, "按键状态已回读"));
+        public Func<Task>? ShortcutWriteGate { get; set; }
+        public bool RejectShortcut { get; set; }
 
-        public ValueTask<ControlResult> SetSystemToggleAsync(SystemToggleControl control, bool enabled, CancellationToken cancellationToken)
+        public async ValueTask<ControlResult> SetShortcutAsync(ShortcutControl control, bool enabled, CancellationToken cancellationToken)
+        {
+            if (ShortcutWriteGate is { } gate) await gate();
+            return RejectShortcut
+                ? ControlResult.Rejected("按键写入后未得到目标状态回读")
+                : new ControlResult(true, "按键状态已回读");
+        }
+
+        public List<bool> SystemToggleRequests { get; } = [];
+
+        public async ValueTask<ControlResult> SetSystemToggleAsync(SystemToggleControl control, bool enabled, CancellationToken cancellationToken)
         {
             LastSystemToggle = control;
+            SystemToggleWrites++;
+            SystemToggleRequests.Add(enabled);
+            if (SystemToggleWriteGate is { } gate) await gate();
+            if (SystemToggleExceptionWhen?.Invoke(enabled) is { } exception) throw exception;
+            if (RejectSystemToggle || RejectSystemToggleWhen?.Invoke(enabled) == true)
+                return ControlResult.Rejected("系统开关写入后未得到目标状态回读");
             if (KeepStaleSystemReadbackAfterWrite)
-                return ValueTask.FromResult(new ControlResult(true, "系统开关状态已回读"));
+                return new ControlResult(true, "系统开关状态已回读");
             SystemToggles = control switch
             {
                 SystemToggleControl.Wifi => SystemToggles with { WifiEnabled = enabled },
@@ -5627,8 +8438,13 @@ public sealed class MainWindowViewModelTests
                 SystemToggleControl.CopilotKey => SystemToggles with { CopilotKeyEnabled = enabled },
                 _ => SystemToggles
             };
-            return ValueTask.FromResult(new ControlResult(true, "系统开关状态已回读"));
+            return new ControlResult(true, "系统开关状态已回读");
         }
+
+        public Func<Task>? SystemToggleWriteGate { get; set; }
+        public Func<bool, bool>? RejectSystemToggleWhen { get; init; }
+        public Func<bool, Exception?>? SystemToggleExceptionWhen { get; init; }
+        public int SystemToggleWrites { get; private set; }
 
         public ValueTask<ControlResult> SetPowerToggleAsync(PowerToggleControl control, bool enabled, CancellationToken cancellationToken) =>
             ValueTask.FromResult(new ControlResult(true, "电源开关状态已回读"));
@@ -5708,12 +8524,32 @@ public sealed class MainWindowViewModelTests
         public ValueTask<ControlResult> ConnectLiquidCoolingAsync(CancellationToken cancellationToken)
         {
             LiquidConnectCalls++;
+            OnCoolerConnect?.Invoke();
             LiquidConnected = true;
             return ValueTask.FromResult(new ControlResult(true, "设备已连接"));
         }
 
+        public Task<bool?> ReadLiquidCoolingLinkAsync(string deviceId, CancellationToken cancellationToken)
+        {
+            LiquidLinkReads++;
+            return Task.FromResult(WindowsLink is null ? (bool?)LiquidConnected : WindowsLink());
+        }
+
+        public async ValueTask<LiquidCoolingLinkResult> RecoverLiquidCoolingLinkAsync(string deviceId, bool manual, CancellationToken cancellationToken)
+        {
+            CoolerPreflights++;
+            OnRecover?.Invoke();
+            if (RejectCoolerPreflight) return new(false, "Unavailable", NoCommandIssued: true);
+            if (RecoverException is { } failure) throw failure;
+            var result = await ConnectLiquidCoolingAsync(cancellationToken);
+            // Like the real layer, a success comes with the reply that confirmed it.
+            return new(result.Succeeded, result.Reason) { ConfirmedState = result.Succeeded ? PlainLiquidReply() : null };
+        }
+
         public ValueTask<ControlResult> DisconnectLiquidCoolingAsync(CancellationToken cancellationToken)
         {
+            if (DisconnectException is { } failure) return ValueTask.FromException<ControlResult>(failure);
+            if (DisconnectRejection is { } rejected) return ValueTask.FromResult(rejected);
             LiquidConnected = false;
             return ValueTask.FromResult(new ControlResult(true, "设备已断开"));
         }

@@ -23,10 +23,14 @@ public partial class MainWindow : Window
     private double? preferredWindowTop;
     private bool applyingWindowGeometry;
     private HwndSource? windowSource;
+    private static readonly Guid ConsoleDisplayState = new("6fe69556-704a-47a0-8f24-c28d936fda47");
+    private IntPtr displayNotification;
+    private bool displayWasOff;
     private bool synchronizingProfileButtons;
     private bool refreshingLiquidCooling;
     private readonly DispatcherTimer liquidCoolingRefreshTimer;
     private readonly DispatcherTimer shutdownCountdownTimer;
+    private readonly DispatcherTimer systemStatusTimer;
     private readonly SemaphoreSlim performanceAutoApplyLock = new(1, 1);
     private readonly SemaphoreSlim customPerformanceAutoApplyLock = new(1, 1);
     private readonly SemaphoreSlim fanAutoApplyLock = new(1, 1);
@@ -36,6 +40,10 @@ public partial class MainWindow : Window
     private long profileDrawerRefreshVersion;
     private long fanAutoApplyVersion;
     private long batteryAutoApplyVersion;
+    // The performance editor that has keyboard focus, and the view model's edit count when it took focus.
+    private TextBox? editingPerformanceEditor;
+    private long performanceEditsOnFocus;
+    private bool performanceEditorInMenu;
     public bool AllowApplicationClose { get; set; }
 
     public MainWindow(MainWindowViewModel viewModel)
@@ -55,11 +63,20 @@ public partial class MainWindow : Window
             Interval = TimeSpan.FromSeconds(1)
         };
         shutdownCountdownTimer.Tick += ShutdownCountdownTimer_Tick;
+        systemStatusTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromSeconds(2)
+        };
+        systemStatusTimer.Tick += (_, _) => RefreshSystemStatusWhileShown();
         IsVisibleChanged += (_, _) => UpdateShutdownCountdownTimer();
+        IsVisibleChanged += (_, _) => UpdateSystemStatusTimer();
+        StateChanged += (_, _) => UpdateSystemStatusTimer();
         SourceInitialized += (_, _) =>
         {
             windowSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
             windowSource?.AddHook(WindowMessageHook);
+            if (windowSource is not null)
+                displayNotification = RegisterPowerSettingNotification(windowSource.Handle, in ConsoleDisplayState, 0);
         };
         LocationChanged += Window_LocationChanged;
         ApplyWindowGeometry();
@@ -67,15 +84,40 @@ public partial class MainWindow : Window
 
     private MainWindowViewModel ViewModel => (MainWindowViewModel)DataContext;
 
+    // Memory and the battery are read only while the window can be seen: once as it appears, then every two
+    // seconds, so the first value after showing or waking is current. Hidden in the tray or minimized, nothing
+    // is read; a tick queued just before hiding is skipped.
+    private bool IsShownForSystemStatus => IsVisible && WindowState != WindowState.Minimized;
+
+    private void UpdateSystemStatusTimer()
+    {
+        if (!IsShownForSystemStatus)
+        {
+            systemStatusTimer.Stop();
+            return;
+        }
+        if (systemStatusTimer.IsEnabled) return;
+        ViewModel.RefreshSystemStatus();
+        systemStatusTimer.Start();
+    }
+
+    private void RefreshSystemStatusWhileShown()
+    {
+        if (IsShownForSystemStatus) ViewModel.RefreshSystemStatus();
+        else systemStatusTimer.Stop();
+    }
+
     private void CapabilityRecheck_Click(object sender, RoutedEventArgs e) => ViewModel.RequestCapabilityRecheck();
 
     private void ExitOfficialConsole_Click(object sender, RoutedEventArgs e) => _ = ViewModel.ExitOfficialConsoleNowAsync();
 
     // Coming back from the official console, the exit pill shows what runs now. An event, not a timer.
+    // The key switches are not read here: the click that brings the window back would race the read.
     protected override void OnActivated(EventArgs e)
     {
         base.OnActivated(e);
         ViewModel.RefreshOfficialConsoleStatusIfSettingsOpen();
+        ViewModel.RefreshAmdCurveReadinessIfSettingsOpen();
     }
 
     private void Window_Loaded(object sender, RoutedEventArgs e)
@@ -450,7 +492,7 @@ public partial class MainWindow : Window
         if (sender is not CheckBox checkBox) return;
         ViewModel.IsLiquidCoolingAutoConnectEnabled = checkBox.IsChecked == true;
         if (ViewModel.IsLiquidCoolingAutoConnectEnabled)
-            await ViewModel.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
+            await ViewModel.TryAutoConnectLiquidCoolingAsync(CancellationToken.None, "setting enabled");
     }
 
     private async void PrimeLiquidCooling_Click(object sender, RoutedEventArgs e) =>
@@ -493,11 +535,47 @@ public partial class MainWindow : Window
 
     // Making a report only shows it. The clipboard holds whatever the user copied last until they
     // press Copy themselves.
-    private async void BriefDiagnosticReport_Click(object sender, RoutedEventArgs e) =>
-        await ViewModel.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Brief, CancellationToken.None);
+    private bool ConfirmReplacingAmdReport()
+    {
+        if (!ViewModel.HasUnsavedAmdReport) return true;
+        var language = ViewModel.SelectedUiLanguageCode;
+        return MessageBox.Show(this,
+            UiTextCatalog.Translate("当前 AMD 报告尚未保存。生成新报告会替换预览，继续吗？", language),
+            UiTextCatalog.Translate("替换报告", language), MessageBoxButton.YesNo, MessageBoxImage.Question,
+            MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
 
-    private async void FullDiagnosticReport_Click(object sender, RoutedEventArgs e) =>
-        await ViewModel.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Full, CancellationToken.None);
+    private async void BriefDiagnosticReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (ConfirmReplacingAmdReport())
+            await ViewModel.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Brief, CancellationToken.None, replaceUnsavedAmdReport: true);
+    }
+
+    private async void FullDiagnosticReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (ConfirmReplacingAmdReport())
+            await ViewModel.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Full, CancellationToken.None, replaceUnsavedAmdReport: true);
+    }
+
+    private async void AmdBaselineReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (ConfirmReplacingAmdReport())
+            await ViewModel.RecordAmdCurveTestAsync(afterTuning: false, CancellationToken.None, replaceUnsavedAmdReport: true);
+    }
+
+    private async void AmdTunedReport_Click(object sender, RoutedEventArgs e)
+    {
+        if (ConfirmReplacingAmdReport())
+            await ViewModel.RecordAmdCurveTestAsync(afterTuning: true, CancellationToken.None, replaceUnsavedAmdReport: true);
+    }
+
+    private void CancelAmdCurveTest_Click(object sender, RoutedEventArgs e) => ViewModel.CancelAmdCurveTest();
+
+    private async void AmdCurveApply_Click(object sender, RoutedEventArgs e) => await ViewModel.ApplyAmdCurveAsync();
+
+    private async void AmdCurveRead_Click(object sender, RoutedEventArgs e) => await ViewModel.ReadAmdCurveAsync();
+
+    private void AmdCurveReset_Click(object sender, RoutedEventArgs e) => ViewModel.ResetAmdCurveDraft();
 
     private void CopyDiagnosticReport_Click(object sender, RoutedEventArgs e)
     {
@@ -681,8 +759,12 @@ public partial class MainWindow : Window
         if (IsUserComboBoxSelection(sender)) QueuePerformanceAutoApply();
     }
 
-    private void PerformanceToggle_Click(object sender, RoutedEventArgs e) =>
+    private void PerformanceToggle_Click(object sender, RoutedEventArgs e)
+    {
+        // Switched on at "不限": that sets no cap, so there is nothing to apply, only the choice to save.
+        if (sender is CheckBox { IsChecked: true } && ViewModel.SaveFrequencyLimitWithoutWriting()) return;
         QueuePerformanceAutoApply(userRequestedFrequencyDisable: sender is CheckBox { IsChecked: false });
+    }
 
     // Switching between one cap and separate P/E caps never counts as turning the cap off.
     private void SeparateCoreFrequencyLimitToggle_Click(object sender, RoutedEventArgs e) =>
@@ -690,16 +772,66 @@ public partial class MainWindow : Window
 
     private void PerformanceSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (IsLoaded && sender is Slider slider && (slider.IsMouseCaptureWithin || slider.IsKeyboardFocusWithin))
+        // Only a drag or a slider key is an edit. A focused slider that receives a refreshed value (a readback,
+        // another profile) is not one, and must not apply it.
+        if (IsLoaded && sender is Slider slider &&
+            (slider.IsMouseCaptureWithin || (slider.IsKeyboardFocusWithin && IsSliderKeyDown())))
             QueuePerformanceAutoApply(TimeSpan.FromMilliseconds(320));
     }
 
-    private void PerformanceEditor_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e) =>
-        QueuePerformanceAutoApply(TimeSpan.FromMilliseconds(120));
+    private static bool IsSliderKeyDown() =>
+        Keyboard.IsKeyDown(Key.Left) || Keyboard.IsKeyDown(Key.Right) || Keyboard.IsKeyDown(Key.Up) ||
+        Keyboard.IsKeyDown(Key.Down) || Keyboard.IsKeyDown(Key.PageUp) || Keyboard.IsKeyDown(Key.PageDown) ||
+        Keyboard.IsKeyDown(Key.Home) || Keyboard.IsKeyDown(Key.End);
+
+    // Leaving an editor applies only what was typed in it, and only to the profile it was typed for. Leaving it
+    // unchanged applies nothing, even when the app refreshed its value meanwhile (a live read, another profile):
+    // the click that takes the focus away may be the frequency switch turned on at "不限", which writes nothing.
+    private void PerformanceEditor_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is not TextBox editor) return;
+        // Back from the editor's own context menu (a paste, say): the edit began before it.
+        if (ReferenceEquals(editingPerformanceEditor, editor) && performanceEditorInMenu)
+        {
+            performanceEditorInMenu = false;
+            return;
+        }
+        editingPerformanceEditor = editor;
+        performanceEditsOnFocus = ViewModel.PerformanceEditCount;
+        performanceEditorInMenu = false;
+    }
+
+    private void PerformanceEditor_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (e.NewFocus is MenuItem or System.Windows.Controls.ContextMenu)
+        {
+            performanceEditorInMenu = true;
+            return;
+        }
+        if (sender is not TextBox editor) return;
+        // An editor that updates on focus loss would hand its text over only after this event, and never when
+        // keyboard focus is just cleared: hand it over now, so the edit is counted and applied.
+        editor.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        var edited = !ReferenceEquals(editingPerformanceEditor, editor) ||
+            ViewModel.HasPerformanceEditSince(performanceEditsOnFocus);
+        editingPerformanceEditor = null;
+        performanceEditorInMenu = false;
+        if (edited) QueuePerformanceAutoApply(TimeSpan.FromMilliseconds(120));
+    }
 
     private void PerformanceEditor_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Enter) return;
+        if (sender is TextBox editor)
+        {
+            // Clearing keyboard focus leaves logical focus on the editor, so an editor that updates on focus
+            // loss would still hold the typed text back: hand it over first, or Enter applies the old value.
+            editor.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+            // Applied here; the focus loss that follows has nothing new to apply.
+            editingPerformanceEditor = editor;
+            performanceEditsOnFocus = ViewModel.PerformanceEditCount;
+            performanceEditorInMenu = false;
+        }
         QueuePerformanceAutoApply();
         Keyboard.ClearFocus();
         e.Handled = true;
@@ -1128,6 +1260,18 @@ public partial class MainWindow : Window
 
     private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        // Windows sends an initial state on registration. Only an observed off -> on wakes the cooler.
+        if (message == 0x0218 && wParam == 0x8013 && lParam != IntPtr.Zero &&
+            Marshal.PtrToStructure<Guid>(lParam) == ConsoleDisplayState && Marshal.ReadInt32(lParam, 16) == sizeof(int))
+        {
+            int state = Marshal.ReadInt32(lParam, 20);
+            if (state == 0) displayWasOff = true;
+            else if (state == 1 && displayWasOff)
+            {
+                displayWasOff = false;
+                Dispatcher.BeginInvoke(() => _ = ViewModel.OnDesktopReturnAsync("display on"));
+            }
+        }
         // Work-area changes (including taskbar changes) are event-driven, never telemetry-polled.
         if (message is 0x007E or 0x001A)
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ApplyWindowGeometry));
@@ -1158,6 +1302,8 @@ public partial class MainWindow : Window
     private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public NativeRect Monitor; public NativeRect Work; public uint Flags; }
+    [DllImport("user32.dll")] private static extern IntPtr RegisterPowerSettingNotification(IntPtr window, in Guid setting, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnregisterPowerSettingNotification(IntPtr registration);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -1189,6 +1335,11 @@ public partial class MainWindow : Window
         Interlocked.Increment(ref customPerformanceAutoApplyVersion);
         pendingCustomPerformanceEdits.Clear();
         pendingDraggedCustomSliders.Clear();
+        if (displayNotification != IntPtr.Zero)
+        {
+            UnregisterPowerSettingNotification(displayNotification);
+            displayNotification = IntPtr.Zero;
+        }
         windowSource?.RemoveHook(WindowMessageHook);
         LocationChanged -= Window_LocationChanged;
     }
@@ -1245,6 +1396,8 @@ public partial class MainWindow : Window
             CustomProfileOneRadio.IsChecked = ViewModel.SelectedCustomProfileIndex == 1;
             CustomProfileTwoRadio.IsChecked = ViewModel.SelectedCustomProfileIndex == 2;
             CustomProfileThreeRadio.IsChecked = ViewModel.SelectedCustomProfileIndex == 3;
+            CustomProfileFourRadio.IsChecked = ViewModel.SelectedCustomProfileIndex == 4;
+            CustomProfileFiveRadio.IsChecked = ViewModel.SelectedCustomProfileIndex == 5;
             // Basic Turbo has neither strategy on, so neither button is shown as selected.
             TurboQuietRadio.IsChecked = !ViewModel.IsBasicTurboActive && ViewModel.SelectedTurboStrategy is TurboStrategy.Quiet;
             TurboHighRadio.IsChecked = !ViewModel.IsBasicTurboActive && ViewModel.SelectedTurboStrategy is TurboStrategy.HighEfficiency;

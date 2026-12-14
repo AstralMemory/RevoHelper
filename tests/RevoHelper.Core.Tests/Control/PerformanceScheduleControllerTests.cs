@@ -236,6 +236,40 @@ public sealed class PerformanceScheduleControllerTests
         Assert.Equal(target.Frequency, result.Readback?.Frequency);
     }
 
+    // The caller withdraws while the baselines are read, e.g. a newer click or a power change: nothing is written.
+    [Fact]
+    public async Task ApplyAsync_WithdrawnAfterTheBaselineReads_WritesNothing()
+    {
+        var calls = new List<string>();
+        var platform = new FakePlatformController(new(PlatformMode.Office), calls);
+        var boost = new FakeBoostController(new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled), calls);
+        var cpu = new FakeCpuController(new(35, 55, null), calls);
+        var frequency = new FakeFrequencyController(ProcessorFrequencyLimitPolicy.Uniform(0), calls);
+        var target = new PerformanceSchedule(
+            new(PlatformMode.Balanced),
+            new(45, 65, null),
+            new(ProcessorBoostMode.EfficientAggressive, ProcessorBoostMode.EfficientAggressive),
+            ProcessorFrequencyLimitPolicy.Uniform(3100));
+        List<string>? callsWhenAsked = null;
+        PlatformModeSelection? modeWhenAsked = null;
+
+        var result = await new PerformanceScheduleController(platform, cpu, boost, frequency).ApplyAsync(
+            target, platformAlreadySelected: false, CancellationToken.None,
+            admitFirstWrite: baseline =>
+            {
+                callsWhenAsked = [.. calls];
+                modeWhenAsked = baseline;
+                return false;
+            });
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(["read-platform", "read-boost", "read-cpu", "read-frequency"], callsWhenAsked);
+        // The caller is shown the mode the baseline read found, to compare with the one it expects.
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Office), modeWhenAsked);
+        Assert.Equal(callsWhenAsked, calls);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Office), platform.Current);
+    }
+
     [Fact]
     public async Task ApplyAsync_WhenPlatformWasSelectedExternally_DoesNotEchoPlatformWrite()
     {
@@ -334,6 +368,87 @@ public sealed class PerformanceScheduleControllerTests
         Assert.Equal(originalFrequency, await frequency.ReadAsync(CancellationToken.None));
         Assert.Contains("已恢复", result.Reason, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task ApplyAsync_TargetWithoutACap_GivesBackOnlyWhatThisAppHolds_Last()
+    {
+        var (calls, platform, boost, cpu) = ReleaseOnlyControllers();
+        var frequency = new FakeFrequencyController(ProcessorFrequencyLimitPolicy.Uniform(3400), calls)
+        {
+            Original = ProcessorFrequencyLimitPolicy.Uniform(0)
+        };
+        var controller = new PerformanceScheduleController(platform, cpu, boost, frequency);
+
+        var result = await controller.ApplyAsync(ReleaseOnlyTarget(), platformAlreadySelected: false, CancellationToken.None);
+
+        Assert.True(result.Succeeded, result.Reason);
+        Assert.Null(result.FrequencyReleaseFailure);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), result.Readback?.Frequency);
+        Assert.DoesNotContain("set-frequency", calls);
+        // After everything else was written and read back.
+        Assert.True(calls.IndexOf("release-frequency") > calls.LastIndexOf("set-cpu"), string.Join(", ", calls));
+    }
+
+    [Fact]
+    public async Task ApplyAsync_TargetWithoutACap_FailingBeforeTheRelease_LeavesTheFrequencyAlone()
+    {
+        var (calls, platform, boost, _) = ReleaseOnlyControllers();
+        var cpu = new FakeCpuController(new(35, 55, null), calls) { RejectNextTarget = new(45, 65, null) };
+        var frequency = new FakeFrequencyController(ProcessorFrequencyLimitPolicy.Uniform(3400), calls)
+        {
+            Original = ProcessorFrequencyLimitPolicy.Uniform(0)
+        };
+        var controller = new PerformanceScheduleController(platform, cpu, boost, frequency);
+
+        var result = await controller.ApplyAsync(ReleaseOnlyTarget(), platformAlreadySelected: false, CancellationToken.None);
+
+        // Rolled back, but the frequency is neither released nor written back: it was never touched.
+        Assert.False(result.Succeeded);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Office), await platform.ReadPlatformModeAsync(CancellationToken.None));
+        Assert.DoesNotContain("set-frequency", calls);
+        Assert.DoesNotContain("release-frequency", calls);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3400), await frequency.ReadAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ApplyAsync_TargetWithoutACap_WhoseReleaseFails_KeepsWhatWasAppliedAndSaysSo()
+    {
+        var (calls, platform, boost, cpu) = ReleaseOnlyControllers();
+        var frequency = new FakeFrequencyController(ProcessorFrequencyLimitPolicy.Uniform(3400), calls)
+        {
+            Original = ProcessorFrequencyLimitPolicy.Uniform(0),
+            ReleaseResult = ControlResult.Rejected("simulated release failure")
+        };
+        var controller = new PerformanceScheduleController(platform, cpu, boost, frequency);
+
+        var result = await controller.ApplyAsync(ReleaseOnlyTarget(), platformAlreadySelected: false, CancellationToken.None);
+
+        // Nothing is rolled back for it: the caller's frequency check tries the release again.
+        Assert.True(result.Succeeded, result.Reason);
+        Assert.Equal("simulated release failure", result.FrequencyReleaseFailure);
+        Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(3400), result.Readback?.Frequency);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), result.ConfirmedPlatform);
+        Assert.Equal(new PlatformModeSelection(PlatformMode.Balanced), await platform.ReadPlatformModeAsync(CancellationToken.None));
+        Assert.Equal(new CpuPolicy(45, 65, null), await cpu.ReadCpuPolicyAsync(CancellationToken.None));
+        Assert.DoesNotContain("set-frequency", calls);
+    }
+
+    private static (List<string> Calls, FakePlatformController Platform, FakeBoostController Boost, FakeCpuController Cpu)
+        ReleaseOnlyControllers()
+    {
+        var calls = new List<string>();
+        return (calls,
+            new FakePlatformController(new(PlatformMode.Office), calls),
+            new FakeBoostController(new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled), calls),
+            new FakeCpuController(new(35, 55, null), calls));
+    }
+
+    // Balanced without a cap of its own.
+    private static PerformanceSchedule ReleaseOnlyTarget() => new(
+        new(PlatformMode.Balanced),
+        new(45, 65, null),
+        new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive),
+        null);
 
     [Fact]
     public async Task ApplyAsync_WithoutModelPowerOverride_KeepsOemPowerLoadedByPlatformMode()
@@ -520,6 +635,66 @@ public sealed class PerformanceScheduleControllerTests
         Assert.Equal(strategyStayedOn, result.Reason.Contains("子策略未回到原状态", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ApplyAsync_CompletesThePlFromTheTargetsReadAfterSelectingIt()
+    {
+        // Custom 5 is in effect at 60/79 and only PL1 is set. Selecting it again before the write brings PL2 to 115:
+        // the write keeps 115, not the 79 read before.
+        var calls = new List<string>();
+        var custom = new PlatformModeSelection(PlatformMode.Custom, 5);
+        var cpu = new FakeCpuController(new(60, 79, null), calls);
+        var platform = new FakePlatformController(custom, calls) { AfterSet = () => cpu.SetOemCurrent(new(60, 115, null)) };
+        var target = new PerformanceSchedule(custom, new(55, 65, null),
+            new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive), null);
+        CpuPolicy? seen = null;
+
+        var result = await new PerformanceScheduleController(platform, cpu,
+                new FakeBoostController(new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled), calls),
+                new FakeFrequencyController(ProcessorFrequencyLimitPolicy.Uniform(0), calls))
+            .ApplyAsync(target, true, CancellationToken.None,
+                completeCpu: live => new CpuPolicy(55, (seen = live).Pl2Watts, null));
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(new CpuPolicy(60, 115, null), seen);
+        Assert.Equal(1, cpu.ApplyCount);
+        Assert.Equal(new CpuPolicy(55, 115, null), await cpu.ReadCpuPolicyAsync(CancellationToken.None));
+        Assert.Equal(new CpuPolicy(55, 115, null), result.Readback!.Cpu);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApplyAsync_WhenThePlCannotBeCompleted_LeavesItOutOfTheWriteAndTheRollback(bool unreadable)
+    {
+        // No pair comes of the read made after selecting the target, then the frequency fails: the rest is put back,
+        // and PL is neither written nor put back.
+        var calls = new List<string>();
+        var custom = new PlatformModeSelection(PlatformMode.Custom, 5);
+        var cpu = new FakeCpuController(unreadable ? null : new(60, 50, null), calls);
+        var boost = new FakeBoostController(new(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled), calls);
+        var target = new PerformanceSchedule(custom, new(55, 65, null),
+            new(ProcessorBoostMode.Aggressive, ProcessorBoostMode.Aggressive), ProcessorFrequencyLimitPolicy.Uniform(3400));
+        var asked = false;
+
+        var result = await new PerformanceScheduleController(new FakePlatformController(custom, calls), cpu, boost,
+                new FakeFrequencyController(ProcessorFrequencyLimitPolicy.Uniform(0), calls)
+                {
+                    RejectNextTarget = ProcessorFrequencyLimitPolicy.Uniform(3400)
+                })
+            .ApplyAsync(target, true, CancellationToken.None, completeCpu: _ =>
+            {
+                asked = true;
+                return null;
+            });
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("已恢复", result.Reason, StringComparison.Ordinal);
+        Assert.Equal(!unreadable, asked);
+        Assert.Equal(0, cpu.ApplyCount);
+        Assert.Equal(new ProcessorBoostPolicy(ProcessorBoostMode.EfficientEnabled, ProcessorBoostMode.EfficientEnabled),
+            await boost.ReadAsync(CancellationToken.None));
+    }
+
     private sealed class RestorePointPlatformController(PlatformModeSelection current, List<string> calls) : IPlatformModeController
     {
         public PlatformModeSelection? ConfirmedAfterRestore { get; init; }
@@ -662,8 +837,18 @@ public sealed class PerformanceScheduleControllerTests
         List<string> calls) : IProcessorFrequencyLimitController
     {
         public ProcessorFrequencyLimitPolicy? RejectNextTarget { get; init; }
+        // What Windows held before this app wrote; a release puts it back. Null when this app holds nothing.
+        public ProcessorFrequencyLimitPolicy? Original { get; init; }
+        public ControlResult ReleaseResult { get; init; } = new(true, "ok");
 
         public void SetOemCurrent(ProcessorFrequencyLimitPolicy policy) => current = policy;
+
+        public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken cancellationToken)
+        {
+            calls.Add("release-frequency");
+            if (ReleaseResult.Succeeded && Original is { } original) current = original;
+            return ValueTask.FromResult(ReleaseResult);
+        }
 
         public ValueTask<ProcessorFrequencyLimitPolicy> ReadAsync(CancellationToken cancellationToken)
         {

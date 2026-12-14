@@ -3,23 +3,22 @@ using RevoHelper.App.Lifecycle;
 namespace RevoHelper.App.Presentation;
 
 /// <summary>
-/// The settings rows that exit the official control center's window and tray: once with the status
-/// pill, or at every start while long-term exit is on, and the tray again after a wake or a new
-/// process of the official service. Its background service stays, since modes, fans and lighting go
-/// through it.
+/// Settings for closing the official frontend once or at startup, and watching its tray
+/// after desktop or service events. Modes, fans and lighting continue using the background service.
 /// </summary>
 public sealed partial class MainWindowViewModel
 {
     private readonly OfficialFrontendExit? officialFrontendExit;
     private CancellationTokenSource? officialConsoleWatchCancellation;
     private OfficialFrontendStartupWatch? officialConsoleWatch;
+    // The last watch started, kept after it ends: a reconnect of the same service continues its tray budget.
+    private OfficialFrontendStartupWatch? lastOfficialConsoleWatch;
     private CancellationTokenSource? officialConsoleCloseCancellation;
     private bool closeStartedByLongTerm;
     private bool? officialFrontendRunning = false;
 
     /// <summary>
-    /// Long-term exit: the official window and tray are closed at every RevoHelper start, and the
-    /// tray again when the official service opens it after a wake or with a new process.
+    /// Closes the official frontend at startup and checks for its tray after desktop or service events.
     /// </summary>
     public bool ExitOfficialConsole
     {
@@ -35,6 +34,7 @@ public sealed partial class MainWindowViewModel
                 return;
             }
             StopOfficialConsoleWatch();
+            lastOfficialConsoleWatch = null;
             if (closeStartedByLongTerm) officialConsoleCloseCancellation?.Cancel();
             StatusMessage = "长期退出已关闭";
         }
@@ -97,19 +97,30 @@ public sealed partial class MainWindowViewModel
     }
 
     /// <summary>
-    /// For the computer waking, a new process of the official service, or RevoHelper starting before
-    /// that service: the service opens its tray by itself a little later. While long-term exit is on,
-    /// the tray is looked for for three minutes, with a few closes of its own, the same way as after
-    /// sign-in. A watch already running gets that time for the tray, even one whose time ran out
-    /// while the computer slept; its window keeps its own time, since someone opened that. True when
-    /// a watch now looks for the tray.
+    /// Starts or extends a bounded tray check. An expired watch is replaced immediately.
+    /// Extending a live watch leaves its original window deadline unchanged. A reconnect of the same service
+    /// process extends it without renewing the tray's close budget, and after a watch ended continues that budget.
     /// </summary>
-    public bool WatchOfficialTrayAgain()
+    public bool WatchOfficialTrayAgain(string? source = null, bool renewBudget = true)
     {
         if (isShuttingDown || officialFrontendExit is not { } exit || !ExitOfficialConsole) return false;
-        if (officialConsoleWatch is not { } running || !exit.ExtendTray(running))
-            StartOfficialConsoleWatch(exit, exit.CreateWatch(trayOnly: true));
+        if (officialConsoleWatch is not { } running || !exit.ExtendTray(running, renewBudget))
+        {
+            if (source is not null) exit.LogTrayWatch(source);
+            // Only a desktop return or a new service process starts with a fresh close budget.
+            StartOfficialConsoleWatch(exit, exit.CreateWatch(trayOnly: true, renewBudget ? null : lastOfficialConsoleWatch));
+        }
         return true;
+    }
+
+    /// <summary>Modern Standby can skip Resume, and the same service process can reopen
+    /// the tray after reconnecting. Display-on and unlock also reach this dispatcher path.</summary>
+    public Task OnDesktopReturnAsync(string source, bool renewTrayBudget = true)
+    {
+        // Modern Standby may never raise Resume: the curve reading is only marked old here, nothing is read.
+        NoteAmdCurveConditionsChanged();
+        WatchOfficialTrayAgain(source, renewTrayBudget);
+        return OnLiquidCoolingWakeAsync(source);
     }
 
     private void StartOfficialConsoleWatch(OfficialFrontendExit exit, OfficialFrontendStartupWatch watch)
@@ -117,7 +128,7 @@ public sealed partial class MainWindowViewModel
         StopOfficialConsoleWatch();
         var cancellation = new CancellationTokenSource();
         officialConsoleWatchCancellation = cancellation;
-        officialConsoleWatch = watch;
+        officialConsoleWatch = lastOfficialConsoleWatch = watch;
         _ = WatchOfficialConsoleAsync(exit, cancellation, watch);
     }
 

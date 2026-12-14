@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
@@ -19,29 +20,84 @@ public sealed class WindowsPawnIoModule : IPawnIoModule
     private const string IntelMsrResource = "RevoHelper.Resources.PawnIo.IntelMSR-0.2.10.bin";
     private const string IntelMchbarResource = "RevoHelper.Resources.PawnIo.IntelMCHBAR-0.2.10.bin";
 
+    // PawnIO.Modules 0.2.2, signed, as shipped inside the LibreHardwareMonitorLib 0.9.6 runtime assembly.
+    // Read from that assembly's own resource stream; never extracted to disk and never downloaded.
+    public const string LibreHardwareMonitorRyzenSmuResource = "LibreHardwareMonitor.Resources.PawnIo.RyzenSMU.bin";
+    public const string LibreHardwareMonitorAmdFamily17Resource = "LibreHardwareMonitor.Resources.PawnIo.AMDFamily17.bin";
+    public static readonly Version ExpectedLibreHardwareMonitorVersion = new(0, 9, 6);
+
     private readonly SafeFileHandle? _handle;
 
-    private WindowsPawnIoModule(SafeFileHandle? handle, string availabilityReason)
+    private WindowsPawnIoModule(SafeFileHandle? handle, string availabilityReason, string availabilityCode)
     {
         _handle = handle;
         AvailabilityReason = availabilityReason;
+        AvailabilityCode = availabilityCode;
     }
 
     public bool IsAvailable => _handle is { IsInvalid: false, IsClosed: false };
 
     public string AvailabilityReason { get; }
 
+    public string AvailabilityCode { get; }
+
+    public int LastErrorCode { get; private set; }
+
     public static WindowsPawnIoModule LoadSignedIntelMsrModule() =>
-        LoadSignedModule(IntelMsrResource, "IntelMSR");
+        LoadSignedModule(typeof(WindowsPawnIoModule).Assembly, IntelMsrResource, "IntelMSR");
 
     public static WindowsPawnIoModule LoadSignedIntelMchbarModule() =>
-        LoadSignedModule(IntelMchbarResource, "IntelMCHBAR");
+        LoadSignedModule(typeof(WindowsPawnIoModule).Assembly, IntelMchbarResource, "IntelMCHBAR");
 
-    private static WindowsPawnIoModule LoadSignedModule(string resourceName, string moduleName)
+    /// <summary>Signed RyzenSMU 0.2.2 from LibreHardwareMonitorLib: SMU mailbox commands for the AMD curve Beta.</summary>
+    public static WindowsPawnIoModule LoadSignedRyzenSmuModule() =>
+        LoadLibreHardwareMonitorModule(LibreHardwareMonitorRyzenSmuResource, "RyzenSMU");
+
+    /// <summary>Signed AMDFamily17 0.2.2 from LibreHardwareMonitorLib: read-only SMN access for the AMD core map.</summary>
+    public static WindowsPawnIoModule LoadSignedAmdFamily17Module() =>
+        LoadLibreHardwareMonitorModule(LibreHardwareMonitorAmdFamily17Resource, "AMDFamily17");
+
+    /// <summary>The runtime (not reference) LibreHardwareMonitorLib assembly that carries the AMD modules.</summary>
+    public static Assembly LibreHardwareMonitorAssembly => typeof(LibreHardwareMonitor.Hardware.Computer).Assembly;
+
+    public static bool IsExpectedLibreHardwareMonitor(Assembly assembly)
+    {
+        var version = assembly.GetName().Version;
+        return version is not null &&
+            version.Major == ExpectedLibreHardwareMonitorVersion.Major &&
+            version.Minor == ExpectedLibreHardwareMonitorVersion.Minor &&
+            version.Build == ExpectedLibreHardwareMonitorVersion.Build;
+    }
+
+    private static WindowsPawnIoModule LoadLibreHardwareMonitorModule(string resourceName, string moduleName)
+    {
+        Assembly assembly;
+        try
+        {
+            assembly = LibreHardwareMonitorAssembly;
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or FileLoadException or BadImageFormatException)
+        {
+            return new WindowsPawnIoModule(null, $"无法载入 LibreHardwareMonitorLib，未加载 {moduleName}：{exception.Message}",
+                ExceptionCode("lhm-unavailable", exception));
+        }
+
+        if (!IsExpectedLibreHardwareMonitor(assembly))
+        {
+            return new WindowsPawnIoModule(
+                null,
+                $"LibreHardwareMonitorLib 版本为 {assembly.GetName().Version}，不是预期的 {ExpectedLibreHardwareMonitorVersion}，未加载 {moduleName}。",
+                FormattableString.Invariant($"lhm-version:{assembly.GetName().Version}"));
+        }
+
+        return LoadSignedModule(assembly, resourceName, moduleName);
+    }
+
+    private static WindowsPawnIoModule LoadSignedModule(Assembly resourceAssembly, string resourceName, string moduleName)
     {
         if (!OperatingSystem.IsWindows())
         {
-            return new WindowsPawnIoModule(null, "PawnIO 仅可在 Windows 上使用。");
+            return new WindowsPawnIoModule(null, "PawnIO 仅可在 Windows 上使用。", "not-windows");
         }
 
         var handle = CreateFileW(
@@ -59,16 +115,17 @@ public sealed class WindowsPawnIoModule : IPawnIoModule
             handle.Dispose();
             return new WindowsPawnIoModule(
                 null,
-                $"无法打开 PawnIO 设备：{new Win32Exception(error).Message} ({error})");
+                $"无法打开 PawnIO 设备：{new Win32Exception(error).Message} ({error})",
+                FormattableString.Invariant($"device-open-failed:{error}"));
         }
 
         try
         {
-            using var stream = typeof(WindowsPawnIoModule).Assembly.GetManifestResourceStream(resourceName);
+            using var stream = resourceAssembly.GetManifestResourceStream(resourceName);
             if (stream is null)
             {
                 handle.Dispose();
-                return new WindowsPawnIoModule(null, $"RevoHelper 中未找到签名 {moduleName} 模块。");
+                return new WindowsPawnIoModule(null, $"RevoHelper 中未找到签名 {moduleName} 模块。", "resource-missing");
             }
 
             using var memory = new MemoryStream();
@@ -88,17 +145,22 @@ public sealed class WindowsPawnIoModule : IPawnIoModule
                 handle.Dispose();
                 return new WindowsPawnIoModule(
                     null,
-                    $"PawnIO 拒绝加载签名 {moduleName} 模块：{new Win32Exception(error).Message} ({error})");
+                    $"PawnIO 拒绝加载签名 {moduleName} 模块：{new Win32Exception(error).Message} ({error})",
+                    FormattableString.Invariant($"load-rejected:{error}"));
             }
 
-            return new WindowsPawnIoModule(handle, $"PawnIO {moduleName} 已加载。");
+            return new WindowsPawnIoModule(handle, $"PawnIO {moduleName} 已加载。", "loaded");
         }
         catch (Exception exception)
         {
             handle.Dispose();
-            return new WindowsPawnIoModule(null, $"加载 PawnIO {moduleName} 失败：{exception.Message}");
+            return new WindowsPawnIoModule(null, $"加载 PawnIO {moduleName} 失败：{exception.Message}",
+                ExceptionCode("load-exception", exception));
         }
     }
+
+    private static string ExceptionCode(string reason, Exception exception) =>
+        FormattableString.Invariant($"{reason}:{exception.GetType().Name}:0x{exception.HResult:X8}");
 
     public bool TryExecute(
         string function,
@@ -107,6 +169,7 @@ public sealed class WindowsPawnIoModule : IPawnIoModule
         out ulong[] output)
     {
         output = [];
+        LastErrorCode = 0;
         if (!IsAvailable || string.IsNullOrWhiteSpace(function) || outputLength < 0)
         {
             return false;
@@ -131,8 +194,13 @@ public sealed class WindowsPawnIoModule : IPawnIoModule
                 outputBytes,
                 outputBytes.Length,
                 out var bytesReturned,
-                IntPtr.Zero) ||
-            bytesReturned % sizeof(ulong) != 0)
+                IntPtr.Zero))
+        {
+            LastErrorCode = Marshal.GetLastWin32Error();
+            return false;
+        }
+
+        if (bytesReturned % sizeof(ulong) != 0)
         {
             return false;
         }

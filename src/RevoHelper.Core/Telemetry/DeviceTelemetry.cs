@@ -2,6 +2,13 @@ using RevoHelper.Core.Dashboard;
 
 namespace RevoHelper.Core.Telemetry;
 
+public enum CpuReadingSource
+{
+    Unknown,
+    HardwareSensor,
+    Windows
+}
+
 /// <param name="Vendor">Who made the device, from the sensor library's own type; used to find its row.</param>
 /// <param name="Asleep">A discrete GPU that Windows reports powered down; it has no live temperature or clock.</param>
 /// <param name="ZoneTemperatureC">
@@ -26,4 +33,14 @@ public sealed record DeviceTelemetry(
     HardwareVendor Vendor = HardwareVendor.Unknown,
     bool Asleep = false,
     double? ZoneTemperatureC = null,
-    string? InstanceId = null);
+    string? InstanceId = null)
+{
+    public CpuReadingSource FrequencySource { get; init; }
+    public CpuReadingSource PowerSource { get; init; }
+
+    /// <summary>
+    /// The core voltage the sensors report. Intel processors report the voltage their cores request (VID),
+    /// which can differ a little from the measured rail.
+    /// </summary>
+    public double? VoltageV { get; init; }
+}

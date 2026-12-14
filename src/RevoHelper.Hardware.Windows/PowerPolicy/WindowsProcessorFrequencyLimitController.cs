@@ -196,6 +196,10 @@ public sealed class WindowsProcessorFrequencyLimitController : IProcessorFrequen
         }
     }
 
+    /// <summary>The recovery: fields still holding what this app wrote go back to the recorded values.</summary>
+    public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken cancellationToken) =>
+        RecoverAsync(cancellationToken);
+
     public async ValueTask<ControlResult> RecoverAsync(CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -226,7 +230,8 @@ public sealed class WindowsProcessorFrequencyLimitController : IProcessorFrequen
             var restored = RestoreOwnedFields(current, lease);
             if (restored != current)
             {
-                Write(lease.Scheme, restored);
+                // Only the fields going back: one someone else changes meanwhile is never written over.
+                WriteChanged(lease.Scheme, current, restored);
                 if (api.GetActiveScheme() == lease.Scheme)
                 {
                     api.SetActiveScheme(lease.Scheme);
@@ -264,6 +269,20 @@ public sealed class WindowsProcessorFrequencyLimitController : IProcessorFrequen
         WriteDc(scheme, MaximumFrequencyClass1Setting, policy.DcClass1MaximumMhz);
         WriteAc(scheme, MaximumFrequencyClass2Setting, policy.AcClass2MaximumMhz);
         WriteDc(scheme, MaximumFrequencyClass2Setting, policy.DcClass2MaximumMhz);
+    }
+
+    private void WriteChanged(Guid scheme, ProcessorFrequencyLimitPolicy current, ProcessorFrequencyLimitPolicy target)
+    {
+        if (target.AcMaximumMhz != current.AcMaximumMhz) WriteAc(scheme, MaximumFrequencySetting, target.AcMaximumMhz);
+        if (target.DcMaximumMhz != current.DcMaximumMhz) WriteDc(scheme, MaximumFrequencySetting, target.DcMaximumMhz);
+        if (target.AcClass1MaximumMhz != current.AcClass1MaximumMhz)
+            WriteAc(scheme, MaximumFrequencyClass1Setting, target.AcClass1MaximumMhz);
+        if (target.DcClass1MaximumMhz != current.DcClass1MaximumMhz)
+            WriteDc(scheme, MaximumFrequencyClass1Setting, target.DcClass1MaximumMhz);
+        if (target.AcClass2MaximumMhz != current.AcClass2MaximumMhz)
+            WriteAc(scheme, MaximumFrequencyClass2Setting, target.AcClass2MaximumMhz);
+        if (target.DcClass2MaximumMhz != current.DcClass2MaximumMhz)
+            WriteDc(scheme, MaximumFrequencyClass2Setting, target.DcClass2MaximumMhz);
     }
 
     private (ControlResult Result, bool Restored) RestoreAfterFailure(

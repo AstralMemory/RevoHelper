@@ -56,6 +56,9 @@ public sealed class FrequencyWriteGate : IProcessorFrequencyLimitController
     public ValueTask<ControlResult> PrepareForExplicitDisableAsync(CancellationToken cancellationToken) =>
         RunWriteAsync(() => inner.PrepareForExplicitDisableAsync(cancellationToken), cancellationToken);
 
+    public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken cancellationToken) =>
+        RunWriteAsync(() => inner.ReleaseOwnedAsync(cancellationToken), cancellationToken);
+
     /// <summary>No write starts after this. A write already admitted still finishes.</summary>
     public void BeginShutdown()
     {

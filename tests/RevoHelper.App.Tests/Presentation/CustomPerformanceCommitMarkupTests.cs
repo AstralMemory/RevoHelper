@@ -38,6 +38,23 @@ public sealed class CustomPerformanceCommitMarkupTests
         Assert.DoesNotContain("QueueCustomPerformanceAutoApply", handler, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void PerformanceSlidersApplyOnlyADragOrASliderKey()
+    {
+        // A focused slider that got a refreshed value applied it 320 ms later.
+        var source = File.ReadAllText(Path.Combine(FindRoot(), "src", "RevoHelper.App", "MainWindow.xaml.cs"));
+        var begin = source.IndexOf("private void PerformanceSlider_ValueChanged", StringComparison.Ordinal);
+        var end = source.IndexOf("private static bool IsSliderKeyDown", begin, StringComparison.Ordinal);
+        var handler = source[begin..end];
+
+        Assert.Contains("slider.IsMouseCaptureWithin || (slider.IsKeyboardFocusWithin && IsSliderKeyDown())", handler,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("(slider.IsMouseCaptureWithin || slider.IsKeyboardFocusWithin)", handler, StringComparison.Ordinal);
+        var keys = source[end..source.IndexOf(';', end)];
+        foreach (var key in new[] { "Left", "Right", "Up", "Down", "PageUp", "PageDown", "Home", "End" })
+            Assert.Contains($"Key.{key})", keys, StringComparison.Ordinal);
+    }
+
     private static string FindRoot()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

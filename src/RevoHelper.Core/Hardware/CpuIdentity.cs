@@ -13,7 +13,9 @@ public sealed record CpuIdentity(
     int Family,
     int Model,
     int Stepping,
-    int Architecture)
+    int Architecture,
+    int? PackageType = null,
+    string? BrandString = null)
 {
     public static CpuIdentity Unknown { get; } = new(
         CpuVendor.Unknown,

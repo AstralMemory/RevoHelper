@@ -39,6 +39,12 @@ public static class AppTheme
             // Except the subtitles under the mode names, which the user wanted lighter in V1.0.8
             // Snapshot 9. MainWindow.xaml declares the same grey.
             ["ProfileDescriptionBrush"] = new("#8592A5", "#8592A5"),
+            // The other cards' outlines follow the window: a quiet grey. The selected card keeps a dark edge against
+            // its pastel fill in both themes. A dark edge alone vanishes on the dark window and a light one barely
+            // showed on the pastel, so in dark mode a light ring 3 px outside the card marks it as well.
+            ["ProfileCardBorderBrush"] = new("#C7D1DE", "#4B5B74"),
+            ["ProfileSelectedBorderBrush"] = new("#182231", "#182231"),
+            ["ProfileSelectedRingBrush"] = new("#00182231", "#EEF2F8"),
             // The one status color here: a red pill for something running that can be stopped, such as
             // the official console. A light pink pill would glare on the dark surface, so it darkens too.
             ["DangerSurfaceBrush"] = new("#FDEDEE", "#3B2329"),

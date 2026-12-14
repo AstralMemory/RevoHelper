@@ -57,6 +57,28 @@ public sealed class WindowsMachineIdentityReaderTests
     }
 
     [Fact]
+    public void Read_CarriesTheAmdPackageType_AndFallsBackToTheCpuidBrandString()
+    {
+        var cpuId = new CpuIdSignature("AuthenticAMD", 0x19, 0x61, 2, 1, "AMD Ryzen 9 7945HX with Radeon Graphics");
+
+        var identity = new WindowsMachineIdentityReader(new EveryClassFailsWmiQuery(), new FakeCpuIdReader(cpuId),
+            readFirmwareRegistry: NoRegistry).Read();
+
+        Assert.Equal(1, identity.Cpu.PackageType);
+        Assert.Equal(CpuVendor.Amd, identity.Cpu.Vendor);
+        Assert.Equal("AMD Ryzen 9 7945HX with Radeon Graphics", identity.ProcessorName);
+    }
+
+    [Theory]
+    [InlineData(0x10000000, 1)]
+    [InlineData(unchecked((int)0xF0000000), 15)]
+    [InlineData(0x0FFFFFFF, 0)]
+    public void PackageType_IsExtendedEbxBits31To28(int ebx, int expected)
+    {
+        Assert.Equal(expected, CpuIdDecoder.PackageType(ebx));
+    }
+
+    [Fact]
     public void Read_WmiValuesWinOverTheRegistryCopy()
     {
         var identity = new WindowsMachineIdentityReader(new PartiallyFailingWmiQuery("none"), new FakeCpuIdReader(null),

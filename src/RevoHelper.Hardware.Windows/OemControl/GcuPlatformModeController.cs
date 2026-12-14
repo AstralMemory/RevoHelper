@@ -30,10 +30,8 @@ public sealed class GcuPlatformModeController(
 
     public async ValueTask<PlatformRestorePoint?> CaptureRestorePointAsync(CancellationToken cancellationToken)
     {
-        var status = await channel.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
-        return GcuPlatformModeStatusMapper.Map(status) is { } selection
-            ? new(selection, HasActiveTurboStrategy(status))
-            : null;
+        var (status, _) = await ReadBaselineAsync(cancellationToken).ConfigureAwait(false);
+        return RestorePointFrom(status);
     }
 
     public ValueTask<ControlResult> RestorePlatformModeAsync(
@@ -60,13 +58,15 @@ public sealed class GcuPlatformModeController(
         try
         {
             Trace("stage=baseline-read result=begin");
-            var status = await channel.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
-            baseline = GcuPlatformModeStatusMapper.Map(status);
+            var (status, answered) = await ReadBaselineAsync(cancellationToken).ConfigureAwait(false);
+            // The restore point is what an answer showed: a mode, slot or strategy kept from an earlier packet is never
+            // written back. Support for the strategies is a capability, so a kept value still counts for that.
+            baseline = answered;
             Trace($"stage=baseline-read result=success observed=({Describe(status)})");
             // A missing current-mode report is not a denial of a known mode
             // command. Keep it only as an optional, genuinely observed restore point.
             hasTurboStrategies = status.SupportsTurboStrategies;
-            restoreBaselineStrategy = HasActiveTurboStrategy(status);
+            restoreBaselineStrategy = HasExplicitTurboStrategy(status.GetAnswer());
             if (selection.Mode == PlatformMode.TurboHigh && !hasTurboStrategies)
             {
                 Trace("stage=request result=rejected reason=狂暴子策略未确认");
@@ -102,9 +102,7 @@ public sealed class GcuPlatformModeController(
                 Trace($"stage=rollback result=success target={baseline.Mode}/{baseline.ProfileIndex}");
                 return ControlResult.Rejected($"整机档位切换失败，已恢复原档位：{exception.Message}") with
                 {
-                    RestoredTo = GcuPlatformModeStatusMapper.Map(restored) is { } actual
-                        ? new(actual, HasActiveTurboStrategy(restored))
-                        : null
+                    RestoredTo = RestorePointFrom(restored)
                 };
             }
             catch (Exception rollbackException) when (rollbackException is not OperationCanceledException)
@@ -135,7 +133,8 @@ public sealed class GcuPlatformModeController(
             GcuCpuPolicyStatus confirmed;
             try
             {
-                confirmed = await WaitForAsync(status => ModeMatches(status, selection), "OperatingMode 未收敛", stage, cancellationToken)
+                // Only what each answer carried confirms a write, never a value kept from before it.
+                confirmed = await WaitForAsync(status => ModeMatches(status.GetAnswer(), selection), "OperatingMode 未收敛", stage, cancellationToken)
                     .ConfigureAwait(false);
             }
             catch (ConvergenceTimeoutException)
@@ -156,7 +155,7 @@ public sealed class GcuPlatformModeController(
                 await channel.WriteTurboStrategyAsync(selection.Mode, cancellationToken).ConfigureAwait(false);
                 Trace($"stage={stage} result=sent target={selection.Mode}");
                 stage = "strategy-verify";
-                confirmed = await WaitForAsync(status => ModeMatches(status, selection) && TurboStrategyMatches(status, selection.Mode),
+                confirmed = await WaitForAsync(status => ModeMatches(status.GetAnswer(), selection) && TurboStrategyMatches(status.GetAnswer(), selection.Mode),
                     "狂暴子策略未收敛", stage, cancellationToken).ConfigureAwait(false);
             }
             else if (selection.Mode is PlatformMode.TurboQuiet or PlatformMode.TurboHigh)
@@ -164,7 +163,7 @@ public sealed class GcuPlatformModeController(
                 // The main Turbo card selects only the basic mode. Observe which
                 // sub-strategy firmware retained instead of silently requesting one.
                 stage = "basic-mode-verify";
-                confirmed = await WaitForAsync(status => ModeMatches(status, selection),
+                confirmed = await WaitForAsync(status => ModeMatches(status.GetAnswer(), selection),
                     "OperatingMode 未收敛", stage, cancellationToken).ConfigureAwait(false);
             }
             return confirmed;
@@ -187,7 +186,7 @@ public sealed class GcuPlatformModeController(
         try
         {
             var status = await channel.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
-            return ModeMatches(status, selection) ? GcuPlatformModeStatusMapper.Map(status) : null;
+            return ModeMatches(status.GetAnswer(), selection) ? GcuPlatformModeStatusMapper.Map(status.GetAnswer()) : null;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -237,7 +236,7 @@ public sealed class GcuPlatformModeController(
         {
             await Task.Delay(LatePollInterval, cancellationToken).ConfigureAwait(false);
             last = await channel.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
-            if (ModeMatches(last, selection))
+            if (ModeMatches(last.GetAnswer(), selection))
             {
                 Trace($"stage=mode-verify-late result=success waitedMs={watch.ElapsedMilliseconds} observed=({Describe(last)})");
                 return last;
@@ -249,8 +248,44 @@ public sealed class GcuPlatformModeController(
 
     private sealed class ConvergenceTimeoutException(string message) : InvalidOperationException(message);
 
-    private static bool HasActiveTurboStrategy(GcuCpuPolicyStatus status) =>
-        status.OperatingMode == 2 && status.SupportsTurboStrategies && (status.Silent == 1 || status.Extreme == 1);
+    // Exactly one strategy, named outright. Both on, or one of them missing, names none that could be written back.
+    private static bool HasExplicitTurboStrategy(GcuCpuPolicyStatus status) =>
+        status.OperatingMode == 2 &&
+        ((status.Extreme == 1 && status.Silent == 0) || (status.Silent == 1 && status.Extreme == 0));
+
+    /// <summary>
+    /// Reads until an answer names the mode (and a custom slot), at most three times. Returns the last status and the
+    /// selection its own answer names, or null.
+    /// </summary>
+    private async Task<(GcuCpuPolicyStatus Status, PlatformModeSelection? Answered)> ReadBaselineAsync(
+        CancellationToken cancellationToken)
+    {
+        var status = await channel.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
+        for (var attempt = 1; attempt < 3 && GcuPlatformModeStatusMapper.Map(status.GetAnswer()) is null; attempt++)
+            status = await channel.ReadStatusAsync(cancellationToken).ConfigureAwait(false);
+        return (status, GcuPlatformModeStatusMapper.Map(status.GetAnswer()));
+    }
+
+    /// <summary>
+    /// A restore point from what a status's own answer named, built the same way wherever one is made, so points of
+    /// the same state compare equal. A rollback writes it back: the mode and slot the answer named, and a strategy
+    /// only when the answer names exactly one. Null when the answer names no mode.
+    /// </summary>
+    private static PlatformRestorePoint? RestorePointFrom(GcuCpuPolicyStatus status) =>
+        GcuPlatformModeStatusMapper.Map(status.GetAnswer()) is { } answered
+            ? new(ComparedSelection(status, answered), HasExplicitTurboStrategy(status.GetAnswer()))
+            : null;
+
+    /// <summary>
+    /// The baseline as compared with a target: the mode and slot the answer named, and for a turbo mode whose answer
+    /// names no strategy, the one the merged status shows. That strategy is never written back.
+    /// </summary>
+    private static PlatformModeSelection ComparedSelection(GcuCpuPolicyStatus status, PlatformModeSelection answered) =>
+        answered.Mode is PlatformMode.TurboQuiet or PlatformMode.TurboHigh &&
+        !HasExplicitTurboStrategy(status.GetAnswer()) &&
+        GcuPlatformModeStatusMapper.Map(status) is { Mode: PlatformMode.TurboQuiet or PlatformMode.TurboHigh } shown
+            ? answered with { Mode = shown.Mode, IsBasicTurbo = shown.IsBasicTurbo }
+            : answered;
 
     private static bool ModeMatches(GcuCpuPolicyStatus status, PlatformModeSelection selection) =>
         status.OperatingMode == ModeNumber(selection.Mode) && selection.Mode switch

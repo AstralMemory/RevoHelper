@@ -3,8 +3,10 @@ using System.Text;
 using RevoHelper.App.Diagnostics;
 using RevoHelper.App.Presentation;
 using RevoHelper.App.Settings;
+using RevoHelper.Core.Control;
 using RevoHelper.Core.Dashboard;
 using RevoHelper.Core.Hardware;
+using RevoHelper.Core.Telemetry;
 
 namespace RevoHelper.App.Tests.Diagnostics;
 
@@ -118,7 +120,7 @@ public sealed class DiagnosticReportTests : IDisposable
 
         var text = DiagnosticReportFormatter.Full(App(), facts, At, NoNames);
 
-        foreach (var section in new[] { "[机器]", "[运行状态]", "[功能检测]", "[设备读数]", "[可能冲突的服务]", "[显卡驱动]", "[显卡功耗（只读 EC）]", "[限充日志（最近 1 条）]" })
+        foreach (var section in new[] { "[机器]", "[运行状态]", "[功能检测]", "[设备读数]", "[Intel 平台服务]", "[显卡驱动]", "[显卡功耗（只读 EC）]", "[限充日志（最近 1 条）]" })
             Assert.Contains(section, text);
         Assert.Contains("运行日志（近 24 小时，已读取，最后 150 / 共 200 行）", text);
         Assert.Contains("91C0 32 05", text);
@@ -461,6 +463,145 @@ public sealed class DiagnosticReportTests : IDisposable
     }
 
     [Fact]
+    public async Task AmdTest_BecomesAvailableAfterDiscoveryAndStaysHiddenOnIntel()
+    {
+        var vm = ViewModel(null);
+        var changed = new List<string>();
+        vm.PropertyChanged += (_, args) => changed.Add(args.PropertyName ?? "");
+        vm.UpdateDashboard(HomeDashboardFactory.Create(TestMachine(CpuVendor.Intel), []));
+        Assert.False(vm.IsAmdCurveTestVisible);
+        Assert.False(await vm.RecordAmdCurveTestAsync(false, default));
+
+        vm.UpdateDashboard(HomeDashboardFactory.Create(TestMachine(CpuVendor.Amd), []));
+        Assert.True(vm.IsAmdCurveTestVisible);
+        Assert.True(vm.CanRecordAmdCurveTest);
+        Assert.Contains(nameof(vm.IsAmdCurveTestVisible), changed);
+        Assert.Contains(nameof(vm.CanRecordAmdCurveTest), changed);
+    }
+
+    [Theory]
+    [InlineData(false, "AMD 基准报告", "amd-baseline")]
+    [InlineData(true, "AMD 调校后报告", "amd-tuned")]
+    public async Task AmdTest_PreviewsSamplesFromTheBackgroundPumpWithoutRequestingDiagnostics(
+        bool tuned, string title, string filePrefix)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var now = At;
+        var source = new FakeSource { Facts = Facts() };
+        var vm = ViewModel(source, TestMachine(CpuVendor.Amd), (duration, token) =>
+        {
+            Assert.Equal(TimeSpan.FromSeconds(60), duration);
+            return gate.Task.WaitAsync(token);
+        }, () => now);
+
+        vm.OpenSettings();
+        var recording = vm.RecordAmdCurveTestAsync(tuned, default);
+        Assert.False(vm.CanRecordAmdCurveTest);
+        Assert.False(await vm.RecordAmdCurveTestAsync(!tuned, default));
+        Assert.False(await vm.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Brief, default));
+        vm.CloseDrawer();
+        // The hidden/minimized window receives no ApplyTelemetry. The pump still publishes real samples.
+        await Task.Run(() => vm.ObserveAmdCurveTestTelemetry(new(At.AddSeconds(1),
+            [new DeviceTelemetry(DeviceKind.Cpu, "AMD", 80, 77, 48, 4200)])));
+        vm.OpenSettings();
+        now = At.AddMinutes(1);
+        gate.SetResult();
+
+        Assert.True(await recording);
+        Assert.True(vm.CanRecordAmdCurveTest);
+        Assert.Empty(source.Requests);
+        Assert.StartsWith(title, vm.DiagnosticReportText);
+        Assert.Contains("48 W", vm.DiagnosticReportText);
+        Assert.StartsWith(title, vm.DiagnosticReportSummary);
+        Assert.StartsWith("RevoHelper-" + filePrefix + "-report-", vm.DiagnosticReportFileName);
+    }
+
+    [Fact]
+    public async Task AmdTest_MissingTelemetryIsReportedAndShutdownPreservesThePreview()
+    {
+        var waitForShutdown = false;
+        var vm = ViewModel(null, TestMachine(CpuVendor.Amd),
+            (_, token) => waitForShutdown ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask);
+        Assert.True(await vm.RecordAmdCurveTestAsync(false, default));
+        var shown = vm.DiagnosticReportText;
+        Assert.Contains("缺少有效样本", shown);
+        waitForShutdown = true;
+
+        var next = vm.RecordAmdCurveTestAsync(true, default, replaceUnsavedAmdReport: true);
+        Assert.True(vm.IsRecordingAmdCurveTest);
+        vm.BeginShutdown();
+        Assert.False(await next.WaitAsync(TimeSpan.FromSeconds(2)));
+        Assert.False(vm.CanRecordAmdCurveTest);
+        Assert.False(vm.IsDiagnosticReportBusy);
+        Assert.Equal(shown, vm.DiagnosticReportText);
+    }
+
+    [Fact]
+    public async Task AmdPreview_ProtectsEveryReplacementAndSurvivesUserCancellationOrFailedSave()
+    {
+        var wait = false;
+        var vm = ViewModel(new FakeSource { Facts = Facts() }, TestMachine(CpuVendor.Amd),
+            (_, token) => wait ? Task.Delay(Timeout.Infinite, token) : Task.CompletedTask);
+        Assert.True(await vm.RecordAmdCurveTestAsync(false, default));
+        var baseline = vm.DiagnosticReportText;
+        Assert.True(vm.HasUnsavedAmdReport);
+        Assert.False(await vm.RecordAmdCurveTestAsync(true, default));
+        Assert.False(await vm.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Brief, default));
+        Assert.False(await vm.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Full, default));
+        wait = true;
+        var pending = vm.RecordAmdCurveTestAsync(true, default, replaceUnsavedAmdReport: true);
+        vm.CancelAmdCurveTest();
+        Assert.False(await pending);
+        Assert.Equal(baseline, vm.DiagnosticReportText);
+        vm.SaveDiagnosticReport(Path.Combine(folder, "missing", "report.txt"), baseline);
+        vm.ReportDiagnosticReportCopied(false);
+        Assert.True(vm.HasUnsavedAmdReport);
+        vm.SaveDiagnosticReport(Path.Combine(folder, "benchmark.txt"), baseline);
+        Assert.False(vm.HasUnsavedAmdReport);
+        Assert.True(await vm.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Brief, default));
+
+        wait = false;
+        Assert.True(await vm.RecordAmdCurveTestAsync(true, default));
+        vm.ReportDiagnosticReportCopied(true);
+        Assert.False(vm.HasUnsavedAmdReport);
+    }
+
+    [Fact]
+    public async Task AmdReadinessAndReport_TrackFreshTemperatureSourceAndSupplyAcrossWallClockChanges()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ticks = System.Diagnostics.Stopwatch.Frequency;
+        var wall = At;
+        bool online = true;
+        var vm = new MainWindowViewModel(HomeDashboardFactory.Create(TestMachine(CpuVendor.Amd), []),
+            new ApplicationSettings(), new NullStore(), new NullStartup(), verificationDelay: (_, token) => gate.Task.WaitAsync(token),
+            amdTestPowerStatus: () => (online, 80), amdTimestamp: () => ticks, utcNow: () => wall);
+        vm.OpenSettings();
+        var pending = vm.RecordAmdCurveTestAsync(false, default);
+        vm.ApplyOemCpuStatus(new(51, null, null), refreshDisplay: false);
+        var cpu = new DeviceTelemetry(DeviceKind.Cpu, "AMD", 80, null, null, 3600, ZoneTemperatureC: 63);
+        vm.ObserveAmdCurveTestTelemetry(new(wall, [cpu]) { CapturedTimestamp = ticks });
+        vm.RefreshAmdCurveReadinessIfSettingsOpen();
+        Assert.Contains("功耗缺失 · 温度可用（官方服务）", vm.AmdCurveReadinessText);
+        wall = wall.AddHours(-1);
+        ticks += 6 * System.Diagnostics.Stopwatch.Frequency;
+        vm.RefreshAmdCurveReadinessIfSettingsOpen();
+        Assert.Contains("等待近期", vm.AmdCurveReadinessText);
+        vm.ObserveAmdCurveTestTelemetry(new(wall, [cpu]) { CapturedTimestamp = ticks });
+        vm.RefreshAmdCurveReadinessIfSettingsOpen();
+        Assert.Contains("温度可用（系统温区）", vm.AmdCurveReadinessText);
+        online = false;
+        gate.SetResult();
+        Assert.True(await pending);
+        Assert.Contains("官方服务）：51 °C", vm.DiagnosticReportText);
+        Assert.Contains("最高 ACPI 温区，可能来自其他部件）：63 °C", vm.DiagnosticReportText);
+        Assert.Contains("接电", vm.DiagnosticReportText);
+        Assert.Contains("电池供电", vm.DiagnosticReportText);
+        Assert.Contains("条件发生变化", vm.DiagnosticReportText);
+        Assert.DoesNotContain("提前结束", vm.DiagnosticReportText);
+    }
+
+    [Fact]
     public async Task ViewModel_SavesTheReportThatWasShownWhenSaveWasPressed()
     {
         var vm = ViewModel(new FakeSource { Facts = Facts() });
@@ -485,16 +626,69 @@ public sealed class DiagnosticReportTests : IDisposable
     [InlineData("诊断报告", "Diagnostic report")]
     [InlineData("故障排查", "Troubleshooting")]
     [InlineData("简短报告 · 312 字", "Brief report · 312 characters")]
+    [InlineData("AMD 调校后报告 · 312 字", "AMD post-tuning report · 312 characters")]
+    [InlineData("记录基准", "Record baseline")]
     [InlineData("已保存：report.txt", "Saved: report.txt")]
     [InlineData("已取消生成。", "Report cancelled.")]
+    [InlineData("档位请求已撤回，未写入任何设置。", "Profile switch cancelled. No settings were written.")]
+    [InlineData("档位已在别处切换，这次修改未应用。", "The profile was changed elsewhere, so this change was not applied.")]
+    [InlineData("设置已应用，但保存失败，重启后不会保留；可以再试一次。", "Settings applied, but saving them failed, so they are not kept after a restart. Try again.")]
+    [InlineData("设置保存失败，重启后不会保留 · 档位已在别处切换，这次修改未应用。", "Settings could not be saved and will not be kept after a restart · The profile was changed elsewhere, so this change was not applied.")]
+    [InlineData("收到其他档位报告，正在核对当前档位…", "Another profile was reported. Checking the current profile…")]
+    [InlineData("收到其他档位报告，但实际档位暂时无法回读，已保留上次确认的档位。", "Another profile was reported, but the current profile could not be read. The last confirmed profile is kept.")]
+    [InlineData("PL1 还没有这个档位自己的数值，这次没有写入功耗；把 PL1 也设好后再应用。", "PL1 has no value of this profile's own yet, so the power limits were not written. Set PL1 too, then apply.")]
+    [InlineData("PL2 还没有这个档位自己的数值，这次没有写入功耗；把 PL2 也设好后再应用。", "PL2 has no value of this profile's own yet, so the power limits were not written. Set PL2 too, then apply.")]
     [InlineData("已生成，还没有复制。请先看一遍内容，再选择复制或保存为文件。", "Created, not copied yet. Read it first, then copy it or save it as a file.")]
     public void EnglishInterfaceHasTheNewText(string chinese, string english) =>
         Assert.Equal(english, UiTextCatalog.Translate(chinese, "en-US"));
 
-    private static MainWindowViewModel ViewModel(IDiagnosticReportSource? source) => new(
-        HomeDashboardFactory.Create(new MachineIdentity("MECHREVO", "YAOSHI", "X", "CPU", "BIOS", 24, 32), []),
+    [Theory]
+    [InlineData(false, 0, "关闭")]
+    [InlineData(true, 0, "不限")]
+    [InlineData(true, 3800, "3800 MHz")]
+    public async Task AmdTest_DescribesACapSavedApartFromPl(bool enabled, int mhz, string expected)
+    {
+        // A profile with only its cap saved showed "未配置", and off read as "不限".
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var now = At;
+        var settings = new ApplicationSettings(FrequencyOnlyProfiles: new() { ["office:1"] = new(enabled, mhz, false) });
+        var vm = new MainWindowViewModel(
+            HomeDashboardFactory.Create(TestMachine(CpuVendor.Amd), []), settings, new NullStore(), new NullStartup(),
+            platformModeController: new FixedPlatform(new(PlatformMode.Office)),
+            diagnosticReport: new FakeSource { Facts = Facts() },
+            verificationDelay: (_, token) => gate.Task.WaitAsync(token), utcNow: () => now);
+        Assert.True(await vm.InitializePlatformModeAsync(CancellationToken.None));
+
+        vm.OpenSettings();
+        var recording = vm.RecordAmdCurveTestAsync(false, default);
+        await Task.Run(() => vm.ObserveAmdCurveTestTelemetry(new(At.AddSeconds(1),
+            [new DeviceTelemetry(DeviceKind.Cpu, "AMD", 80, 77, 48, 4200)])));
+        now = At.AddMinutes(1);
+        gate.SetResult();
+
+        Assert.True(await recording);
+        Assert.Contains("已保存 PL1/PL2 未知 · 已保存频率上限 " + expected, vm.DiagnosticReportText);
+    }
+
+    private sealed class FixedPlatform(PlatformModeSelection current) : IPlatformModeController
+    {
+        public ValueTask<PlatformModeSelection?> ReadPlatformModeAsync(CancellationToken cancellationToken) =>
+            ValueTask.FromResult<PlatformModeSelection?>(current);
+
+        public ValueTask<ControlResult> SetPlatformModeAsync(
+            PlatformModeSelection selection, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(ControlResult.Rejected("not used"));
+    }
+
+    private static MainWindowViewModel ViewModel(IDiagnosticReportSource? source, MachineIdentity? machine = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null, Func<DateTimeOffset>? now = null) => new(
+        HomeDashboardFactory.Create(machine ?? new MachineIdentity("MECHREVO", "YAOSHI", "X", "CPU", "BIOS", 24, 32), []),
         new ApplicationSettings(), new NullStore(), new NullStartup(),
-        diagnosticReport: source);
+        diagnosticReport: source, verificationDelay: delay, utcNow: now);
+
+    private static MachineIdentity TestMachine(CpuVendor vendor) => new(
+        "MECHREVO", "YAOSHI", "X", "CPU", "BIOS", 16, 32,
+        new CpuIdentity(vendor, vendor == CpuVendor.Amd ? "AuthenticAMD" : "GenuineIntel", 26, 68, 0, 9));
 
     private static DiagnosticAppState App() => new(
         "1.0.7-beta.5",

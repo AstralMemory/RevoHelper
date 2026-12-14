@@ -6,7 +6,8 @@ public enum SensorValueKind
     Temperature,
     Power,
     Clock,
-    Memory
+    Memory,
+    Voltage
 }
 
 public sealed record SensorDescriptor(
@@ -22,4 +23,5 @@ public sealed record SelectedTelemetry(
     double? PerformanceCoreFrequencyMhz = null,
     double? EfficiencyCoreFrequencyMhz = null,
     double? DedicatedMemoryMegabytes = null,
-    double? MaximumCoreUsagePercent = null);
+    double? MaximumCoreUsagePercent = null,
+    double? VoltageV = null);

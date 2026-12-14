@@ -47,7 +47,9 @@ public static class ProcessorTelemetryFallback
         {
             UsagePercent = usage,
             FrequencyMhz = frequency,
+            FrequencySource = !HasClock(cpu) && frequency.HasValue ? CpuReadingSource.Windows : cpu.FrequencySource,
             PowerWatts = cpu.PowerWatts ?? windows.CpuPackagePowerWatts,
+            PowerSource = cpu.PowerWatts is null && windows.CpuPackagePowerWatts.HasValue ? CpuReadingSource.Windows : cpu.PowerSource,
             // Kept apart from TemperatureC: the OEM service's CPU temperature still comes first.
             ZoneTemperatureC = cpu.TemperatureC is null ? windows.ZoneTemperatureC : null
         };

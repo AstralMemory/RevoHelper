@@ -1,10 +1,10 @@
 # RevoHelper
 
-轻量、免费的第三方机械革命笔记本控制台。V1.0.9，开发与维护：Astral Memory。
+轻量、免费的第三方机械革命笔记本控制台。V1.1.0，开发与维护：Astral Memory。
 
-本仓库当前源码对应 RevoHelper V1.0.9（产品版本 `1.0.9+20261127`，文件版本 `1.0.9.10`）。RevoHelper 自有代码采用 MIT，版权声明为 `Copyright (c) 2026 Astral Memory`，详见 `LICENSE`。第三方组件、嵌入二进制及其对应源码保留各自许可；项目 MIT 不替代它们的许可条件。下载、源码获取与更新以 [项目仓库](https://github.com/AstralMemory/RevoHelper) 为准。
+本仓库当前源码对应 RevoHelper V1.1.0（产品版本 `1.1.0+20261214`，文件版本 `1.1.0.20`）。RevoHelper 自有代码采用 MIT，版权声明为 `Copyright (c) 2026 Astral Memory`，详见 `LICENSE`。第三方组件、嵌入二进制及其对应源码保留各自许可；项目 MIT 不替代它们的许可条件。下载、源码获取与更新以 [项目仓库](https://github.com/AstralMemory/RevoHelper) 为准。
 
-本版的源码分发边界见 [V1.0.9 源码说明](./docs/release/V1.0.9_SOURCE_README.md)，用户说明见 [V1.0.9 使用说明](./docs/release/V1.0.9_USER_README.txt)。构建与离线测试不会启用限充，不要为了构建而运行硬件实验。
+本版的源码分发边界见 [V1.1.0 源码说明](./docs/release/V1.1.0_SOURCE_README.md)，用户说明见 [V1.1.0 使用说明](./docs/release/V1.1.0_USER_README.txt)。构建与离线测试不会启用限充，不要为了构建而运行硬件实验。
 
 实验性限充不按型号、BIOS/EC 版本或固定 EC 项目号预先拒绝，可手动尝试；不保证每台实际生效。仍保留必要协议、唯一接口路线、控制值所有权、回读及恢复检查；构建或模拟测试通过不等于具体机器已验证有效。
 
@@ -59,10 +59,10 @@ dotnet test tests/RevoHelper.App.Tests/RevoHelper.App.Tests.csproj
 打包脚本可以用 Windows 自带的 PowerShell 5.1 或 PowerShell 7 运行。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File packaging/Prepare-V109Release.ps1 -PublishExe artifacts/publish/RevoHelper.exe -OutputDirectory artifacts/release-v1.0.9
+powershell -NoProfile -ExecutionPolicy Bypass -File packaging/Prepare-V110Release.ps1 -PublishExe artifacts/publish/RevoHelper.exe -OutputDirectory artifacts/release-v1.1.0
 ```
 
-输出目录必须为新目录或空目录，包含运行目录、`RevoHelper v1.0.9.zip`、`RevoHelper v1.0.9 Source Code.zip` 与更新日志。再次打包时使用新的输出路径；脚本不会覆盖已有资源。该步骤只生成本地文件，不操作 GitHub，也不生成哈希。源包需要联网还原 NuGet 依赖，不是全部工具链的离线镜像。历史打包脚本与固定输入仅为兼容既有离线测试而保留，请以本版脚本和说明为准。
+输出目录必须为新目录或空目录，包含运行目录、`RevoHelper v1.1.0.zip`、`RevoHelper v1.1.0 Source Code.zip` 与更新日志。再次打包时使用新的输出路径；脚本不会覆盖已有资源。该步骤只生成本地文件，不操作 GitHub，也不生成哈希。源包需要联网还原 NuGet 依赖，不是全部工具链的离线镜像。历史打包脚本与固定输入仅为兼容既有离线测试而保留，请以本版脚本和说明为准。
 
 ## 功能边界
 
@@ -75,6 +75,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File packaging/Prepare-V109Releas
 - 官方控制台和 RevoHelper 操作同一硬件，不停止或禁用官方程序及后端服务。
 - 官方预设风扇曲线通常只供参考，自定义模式才能调整。
 - 主程序不会静默安装驱动。AMD 直连功耗后端使用可选的外部 RyzenAdj，源码包只附说明，不附其可执行文件。
+- AMD 曲线优化（Beta）只对清单里的机型显示，只在用户点“应用”时，通过电脑上已安装的 PawnIO 驱动和 LibreHardwareMonitorLib 0.9.6 内置的 PawnIO.Modules 0.2.2 RyzenSMU、AMDFamily17 模块发送一次；不安装驱动、不自动应用、不自动重试，退出时也不还原。代码在 `src/RevoHelper.Hardware.Windows/CpuPower` 的 `AmdCurve*.cs`。离线测试通过不等于已在 AMD 实机上验证。
 - `artifacts`、`bin`、`obj`、诊断日志、官方反编译材料、个人设置、历史开发记录和旧 Snapshot 包装脚本不包含在此源码包。内部验收记录与公开源码分开保存。
 
 源码清单和第三方许可材料需在每次对外发布前复核。文件检查没有发现个人资料或已收集到许可文件，不等于对所有代码来源、厂商授权或分发合规作绝对保证。

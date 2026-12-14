@@ -92,8 +92,8 @@ public sealed class WindowScaleVisualTests
 
                 var badge = Assert.IsType<Border>(window.FindName("ReleaseStatusBadge"));
                 var version = Assert.IsType<TextBlock>(window.FindName("ReleaseStatusText"));
-                Assert.Equal("V1.0.9", version.Text);
-                Assert.Equal(UiFontExtension.Grow(10), version.FontSize);
+                Assert.Equal("V1.1.0", version.Text);
+                Assert.Equal(11, version.FontSize);
                 Assert.Equal(Visibility.Collapsed, Assert.IsType<TextBlock>(window.FindName("HomeVersionFooter")).Visibility);
                 SaveOfflineImage(viewport, size, $"prerelease-fan-response-{percent}");
                 foreach (var profile in new[] { "office", "balanced", "turbo", "custom" })
@@ -180,7 +180,7 @@ public sealed class WindowScaleVisualTests
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
                 var text = Assert.IsType<TextBlock>(window.FindName("ShutdownCountdownText"));
                 Assert.Equal("未设置", text.Text);
-                Assert.Equal(UiFontExtension.Grow(13), text.FontSize);
+                Assert.Equal(14, text.FontSize);
                 Assert.Equal("Microsoft YaHei UI", text.FontFamily.Source);
                 Assert.Equal("zh-CN", text.Language.IetfLanguageTag, ignoreCase: true);
                 SaveOfflineImage(viewport, size, "beta022-other-polish");
@@ -218,7 +218,7 @@ public sealed class WindowScaleVisualTests
                 {
                     var label = Assert.IsType<TextBlock>(window.FindName(name));
                     var bounds = label.TransformToAncestor(panel).TransformBounds(new Rect(label.RenderSize));
-                    Assert.True(bounds.Bottom <= panel.ActualHeight - 3, "Radar labels need space above the panel border.");
+                    Assert.True(bounds.Bottom <= panel.ActualHeight - 3, $"Radar labels need space above the panel border: {name} {bounds} in {panel.ActualHeight}.");
                 }
                 var core = Assert.IsType<Slider>(window.FindName("GpuCoreOffsetSlider"));
                 var memory = Assert.IsType<Slider>(window.FindName("GpuMemoryOffsetSlider"));
@@ -423,7 +423,7 @@ public sealed class WindowScaleVisualTests
                 Assert.Equal(Visibility.Visible, warning.Visibility);
                 Assert.True(warning.ActualHeight > 0, "OEM warning must have a laid-out visible slot.");
                 Assert.Equal(Color.FromRgb(0xD9, 0x36, 0x3E), Assert.IsType<SolidColorBrush>(warning.Foreground).Color);
-                Assert.Contains("V1.0.9", Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")).Text);
+                Assert.Contains("RevoHelper V1.1.0", Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")).Text);
                 var label = $"beta001-performance-{(custom ? "custom" : "balanced")}-{percent}";
                 SaveOfflineImage(viewport, size, label + "-top");
 

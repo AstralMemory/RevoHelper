@@ -59,6 +59,34 @@ public sealed class GcuFanBoostControllerTests
         Assert.Equal(0, channel.Status.FanBoostEnable);
     }
 
+    [Fact]
+    public async Task SetAsync_AStateKeptOnlyForDisplay_IsNoBaselineAndNothingIsWritten()
+    {
+        // FanBoostEnable=0 is kept from an earlier packet; no answer carries it now.
+        var channel = new FakeChannel(Status(0)) { AnswerWithoutFanBoost = true };
+
+        var result = await new GcuFanBoostController(channel, NoDelay).SetAsync(true, default);
+
+        Assert.False(result.Succeeded);
+        Assert.Empty(channel.Writes);
+        Assert.Equal(3, channel.Reads);
+    }
+
+    [Fact]
+    public async Task SetAsync_AWriteIsNeverConfirmedByAKeptState()
+    {
+        // The baseline comes in an answer; after the write no answer names FanBoostEnable any more.
+        var channel = new FakeChannel(Status(0)) { AnswerWithoutFanBoostAfterWrite = true };
+
+        var result = await new GcuFanBoostController(channel, NoDelay).SetAsync(false, default);
+        Assert.True(result.Succeeded, result.Reason);
+        Assert.Empty(channel.Writes);
+
+        result = await new GcuFanBoostController(channel, NoDelay).SetAsync(true, default);
+        Assert.False(result.Succeeded);
+        Assert.Contains("未取得一致回读", result.Reason, StringComparison.Ordinal);
+    }
+
     private static Task NoDelay(TimeSpan delay, CancellationToken token) => Task.CompletedTask;
 
     private static GcuCpuPolicyStatus Status(int? enabled) =>
@@ -70,9 +98,18 @@ public sealed class GcuFanBoostControllerTests
         public GcuCpuPolicyStatus Status { get; private set; } = status;
         public List<string> Writes { get; } = [];
         public bool IgnoreFirstWrite { get; init; }
+        public bool AnswerWithoutFanBoost { get; init; }
+        public bool AnswerWithoutFanBoostAfterWrite { get; init; }
+        public int Reads { get; private set; }
 
-        public ValueTask<GcuCpuPolicyStatus> ReadFanBoostStatusAsync(CancellationToken cancellationToken) =>
-            ValueTask.FromResult(Status);
+        public ValueTask<GcuCpuPolicyStatus> ReadFanBoostStatusAsync(CancellationToken cancellationToken)
+        {
+            Reads++;
+            // The shown status keeps FanBoostEnable, but the answer itself does not carry it.
+            return ValueTask.FromResult(AnswerWithoutFanBoost || AnswerWithoutFanBoostAfterWrite && Writes.Count > 0
+                ? Status with { Packet = GcuCpuPolicyStatusParser.Parse("{\"OperatingMode\":1}") }
+                : Status);
+        }
 
         public ValueTask WriteFanBoostAsync(string payload, CancellationToken cancellationToken)
         {

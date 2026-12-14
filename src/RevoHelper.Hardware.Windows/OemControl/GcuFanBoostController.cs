@@ -28,7 +28,14 @@ public sealed class GcuFanBoostController(
         await operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var baseline = await channel.ReadFanBoostStatusAsync(cancellationToken).ConfigureAwait(false);
+            // The state a write starts from must come in an answer to this read, never from a value kept for
+            // display: a few more reads give a late full answer its chance.
+            var baseline = (await channel.ReadFanBoostStatusAsync(cancellationToken).ConfigureAwait(false)).GetAnswer();
+            for (var attempt = 1; attempt < 3 && baseline.FanBoostEnable is null; attempt++)
+            {
+                await delay(TimeSpan.FromMilliseconds(220), cancellationToken).ConfigureAwait(false);
+                baseline = (await channel.ReadFanBoostStatusAsync(cancellationToken).ConfigureAwait(false)).GetAnswer();
+            }
             if (baseline.FanBoostEnable is not { } baselineValue)
             {
                 return ControlResult.Rejected("当前机型未返回 FanBoostEnable，已阻止强冷写入。");
@@ -72,7 +79,8 @@ public sealed class GcuFanBoostController(
                 await delay(TimeSpan.FromMilliseconds(220), cancellationToken).ConfigureAwait(false);
             }
             var status = await channel.ReadFanBoostStatusAsync(cancellationToken).ConfigureAwait(false);
-            if (status.FanBoostEnable == (enabled ? 1 : 0)) return true;
+            // Confirmed only by what the answer itself carried.
+            if (status.GetAnswer().FanBoostEnable == (enabled ? 1 : 0)) return true;
         }
         return false;
     }

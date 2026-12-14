@@ -9,7 +9,8 @@ public enum LiquidCoolingFanMode { Quieter, Quiet, Balanced, Maximum, Auto }
 public enum LiquidCoolingPumpMode { Quiet, Balanced, Maximum }
 public enum LiquidCoolingDeviceAction { Connect, Disconnect, InputWater, Reset }
 
-public sealed record ShortcutState(bool WinKeyEnabled, bool FnKeyEnabled, bool OsdEnabled);
+/// <summary>Each key as the status names it; null for one it leaves out or names in a form not understood.</summary>
+public sealed record ShortcutState(bool? WinKeyEnabled, bool? FnKeyEnabled, bool? OsdEnabled);
 public sealed record SystemToggleState(
     bool? WifiEnabled,
     bool? BluetoothEnabled,
@@ -54,7 +55,24 @@ public sealed record LiquidCoolingState(
     string? FirmwareVersion,
     bool? CanControl,
     bool IsPriming,
-    bool? MeterNormal);
+    bool? MeterNormal)
+{
+    public bool HasConnectionReadback { get; init; } = true;
+}
+
+public static class LiquidCoolingDeviceId
+{
+    public static bool IsBluetoothEndpoint(string id) =>
+        id.StartsWith("BluetoothLE#BluetoothLE", StringComparison.OrdinalIgnoreCase);
+}
+
+public sealed record LiquidCoolingLinkResult(bool Succeeded, string Reason, bool? WindowsConnected = null, bool NoCommandIssued = false)
+{
+    // For a result that succeeded: the GCU reply that said plainly this cooler is connected.
+    public LiquidCoolingState? ConfirmedState { get; init; }
+
+    public ControlResult AsControlResult() => new(Succeeded, Reason);
+}
 
 public interface IQuickControlsController
 {
@@ -84,6 +102,8 @@ public interface IQuickControlsController
     ValueTask<ControlResult> SetLiquidCoolingPumpAsync(LiquidCoolingPumpMode mode, CancellationToken cancellationToken);
     ValueTask<ControlResult> SelectLiquidCoolingDeviceAsync(string deviceId, CancellationToken cancellationToken);
     ValueTask<ControlResult> ConnectLiquidCoolingAsync(CancellationToken cancellationToken);
+    Task<bool?> ReadLiquidCoolingLinkAsync(string deviceId, CancellationToken cancellationToken);
+    ValueTask<LiquidCoolingLinkResult> RecoverLiquidCoolingLinkAsync(string deviceId, bool manual, CancellationToken cancellationToken);
     ValueTask<ControlResult> DisconnectLiquidCoolingAsync(CancellationToken cancellationToken);
     ValueTask<ControlResult> StartLiquidCoolingPrimingAsync(CancellationToken cancellationToken);
     ValueTask<ControlResult> ResetLiquidCoolingDeviceAsync(CancellationToken cancellationToken);

@@ -13,10 +13,66 @@ public static class GcuQuickControlsStatusParser
         var winKey = ReadShortcut(document.RootElement, ShortcutControl.WinKey);
         var fnKey = ReadShortcut(document.RootElement, ShortcutControl.FnKey);
         var osd = ReadShortcut(document.RootElement, ShortcutControl.Osd);
-        // The public state has non-nullable booleans. A sparse OEM packet cannot
-        // populate it without inventing the values of unrelated switches.
-        return winKey is { } win && fnKey is { } fn && osd is { } visible
-            ? new(win, fn, visible) : null;
+        // Like the official console, each key on its own: a machine without one, or a packet that leaves one
+        // out, still shows the others.
+        return winKey is null && fnKey is null && osd is null ? null : new(winKey, fnKey, osd);
+    }
+
+    /// <summary>
+    /// The switches Settings/DeviceSwitchItemStatus answers for: Wi-Fi, Bluetooth, touchpad and webcam. Null when
+    /// it names none of them.
+    /// </summary>
+    public static SystemToggleState? ParseDeviceSwitches(string payload) =>
+        ParseSystemToggles(payload) is { } state &&
+        (state.WifiEnabled ?? state.BluetoothEnabled ?? state.TouchpadEnabled ?? state.WebcamEnabled) is not null
+            ? state with { CopilotKeyEnabled = null }
+            : null;
+
+    /// <summary>The switch Setting/Status answers for, the Copilot key. Null when it does not name it.</summary>
+    public static SystemToggleState? ParseSettingSwitches(string payload) =>
+        ParseSystemToggles(payload)?.CopilotKeyEnabled is { } copilot ? new(null, null, null, null, copilot) : null;
+
+    /// <summary>
+    /// For the log: each key or switch field this status answers for, as on, off, ? for a value not understood,
+    /// or - when left out. A value not understood also gives its JSON kind, and the word itself only when it is a
+    /// short enum-like word (capitals, digits, underscores). No other content of the packet.
+    /// </summary>
+    public static string DescribeKeyFields(string payload, bool deviceSwitchStatus)
+    {
+        using var document = TryParse(payload);
+        if (document is null) return "unreadable";
+        var root = document.RootElement;
+        (string Field, bool? Value)[] fields = deviceSwitchStatus
+            ?
+            [
+                ("WIFIEnable", ParseSwitch(FindString(root, "WIFIEnable"))),
+                ("BTEnable", ParseSwitch(FindString(root, "BTEnable"))),
+                ("TochpadEnable", ParseSwitch(FindString(root, "TochpadEnable"))),
+                ("WebCamEnable", ParseSwitch(FindString(root, "WebCamEnable")))
+            ]
+            :
+            [
+                ("WinKey", ReadShortcut(root, ShortcutControl.WinKey)),
+                ("FnKey", ReadShortcut(root, ShortcutControl.FnKey)),
+                ("OSD", ReadShortcut(root, ShortcutControl.Osd)),
+                ("CopilotKey", ParseUnlockedSwitch(FindString(root, "CopilotKey")))
+            ];
+        return string.Join(" ", fields.Select(field => $"{field.Field}=" + (field.Value switch
+        {
+            true => "on",
+            false => "off",
+            null => FindValue(root, field.Field) is { } value ? DescribeUnknown(value) : "-"
+        })));
+    }
+
+    private static string DescribeUnknown(JsonElement value)
+    {
+        var kind = value.ValueKind.ToString();
+        if (value.ValueKind != JsonValueKind.String) return $"?({kind})";
+        var text = value.GetString() ?? "";
+        return text.Length is > 0 and <= 32 && text.All(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9' or '_')
+            ? $"?({kind}:{text})"
+            : $"?({kind},{text.Length})";
     }
 
     public static bool? ParseShortcut(string payload, ShortcutControl control)
@@ -36,6 +92,14 @@ public static class GcuQuickControlsStatusParser
         };
         if (field.Length == 0) return null;
         var value = FindString(root, field);
+        // The official console shows the Win key unlocked whenever its status contains "UNLOCK" (case as written),
+        // so this machine's other spellings of it count too. Only an explicit LOCK counts as locked; anything else
+        // stays unknown rather than read as locked.
+        if (control == ShortcutControl.WinKey && value is not null)
+        {
+            if (value.Contains("UNLOCK", StringComparison.Ordinal)) return true;
+            if (value.Contains("LOCK", StringComparison.Ordinal)) return false;
+        }
         return string.Equals(value, enabled, StringComparison.OrdinalIgnoreCase) ? true
             : string.Equals(value, disabled, StringComparison.OrdinalIgnoreCase) ? false : null;
     }
@@ -290,7 +354,12 @@ public static class GcuQuickControlsStatusParser
             firmwareVersion,
             canControl,
             isPriming ?? false,
-            meterNormal);
+            meterNormal)
+        {
+            HasConnectionReadback = connected.HasValue ||
+                string.Equals(connection, "Connected", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(connection, "Disconnected", StringComparison.OrdinalIgnoreCase)
+        };
     }
 
     private static JsonDocument? TryParse(string payload)
@@ -461,19 +530,21 @@ public static class GcuQuickControlsStatusParser
         return DisplayColorMode.Default;
     }
 
-    private static string? FindString(JsonElement element, string name)
+    private static string? FindString(JsonElement element, string name) => FindValue(element, name)?.ToString();
+
+    private static JsonElement? FindValue(JsonElement element, string name)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
             foreach (var property in element.EnumerateObject())
             {
-                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) return property.Value.ToString();
-                if (FindString(property.Value, name) is { } nested) return nested;
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase)) return property.Value;
+                if (FindValue(property.Value, name) is { } nested) return nested;
             }
         }
         else if (element.ValueKind == JsonValueKind.Array)
         {
-            foreach (var item in element.EnumerateArray()) if (FindString(item, name) is { } nested) return nested;
+            foreach (var item in element.EnumerateArray()) if (FindValue(item, name) is { } nested) return nested;
         }
         return null;
     }

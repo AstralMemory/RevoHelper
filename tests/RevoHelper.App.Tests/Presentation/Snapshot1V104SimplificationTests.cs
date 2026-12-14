@@ -14,7 +14,7 @@ public sealed class Snapshot1V104SimplificationTests
     public async Task NewClick_EndsTheOldRequestsFixedWaitAndStillRemovesTheOfficeCap()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400);
+        var frequency = new Frequency(3400) { HeldByThisApp = true };
         var waitEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var waits = 0;
         var vm = await Create(platform, frequency, OfficeCapSettings(), (_, token) =>
@@ -100,17 +100,19 @@ public sealed class Snapshot1V104SimplificationTests
         Assert.Equal(result, vm.StatusMessage);
     }
 
+    // Balanced has its cap switched off, which is written as 0. (A profile never set only releases this app's own
+    // cap, and leaves one set elsewhere alone.)
     [Fact]
     public async Task ExternalModeChange_ConfirmsARewrittenFrequencyInsteadOfAssumingIt()
     {
         var kept = new Frequency(3400) { IgnoreWrites = true };
-        var vm = await Create(new Platform(), kept, new(), (_, _) => Task.CompletedTask);
+        var vm = await Create(new Platform(), kept, BalancedCapOffSettings(), (_, _) => Task.CompletedTask);
 
         Assert.False(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), default));
         Assert.Contains("频率仍被覆盖", vm.StatusMessage, StringComparison.Ordinal);
 
         var accepted = new Frequency(3400);
-        vm = await Create(new Platform(), accepted, new(), (_, _) => Task.CompletedTask);
+        vm = await Create(new Platform(), accepted, BalancedCapOffSettings(), (_, _) => Task.CompletedTask);
 
         Assert.True(await vm.ObservePlatformModeAsync(new(PlatformMode.Balanced), default));
         Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), accepted.Current);
@@ -129,6 +131,11 @@ public sealed class Snapshot1V104SimplificationTests
     private static ApplicationSettings OfficeCapSettings() => new(PerformanceProfiles: new()
     {
         ["office:1"] = new(75, 85, ProcessorBoostMode.EfficientEnabled, 3400, true)
+    });
+
+    private static ApplicationSettings BalancedCapOffSettings() => new(PerformanceProfiles: new()
+    {
+        ["balanced:1"] = new(75, 85, ProcessorBoostMode.Aggressive, 0, true)
     });
 
     // Only Office is reported as supported, so the other modes take the mode-only route.
@@ -196,12 +203,25 @@ public sealed class Snapshot1V104SimplificationTests
     private sealed class Frequency(uint initial) : IProcessorFrequencyLimitController
     {
         public ProcessorFrequencyLimitPolicy Current { get; private set; } = ProcessorFrequencyLimitPolicy.Uniform(initial);
+        // What Windows held before this app wrote, as the recovery record keeps it; null when it holds nothing.
+        private ProcessorFrequencyLimitPolicy? original;
+        // The starting value is the Office cap this app applied, over Windows' own "no limit".
+        public bool HeldByThisApp { init => original = value ? ProcessorFrequencyLimitPolicy.Uniform(0) : null; }
         public ValueTask<ProcessorFrequencyLimitPolicy> ReadAsync(CancellationToken token) => ValueTask.FromResult(Current);
         public bool IgnoreWrites { get; init; }
         public ValueTask<ControlResult> ApplyAsync(ProcessorFrequencyLimitPolicy value, CancellationToken token)
         {
+            original ??= Current;
             if (!IgnoreWrites) Current = value;
             return ValueTask.FromResult(new ControlResult(true, "ok"));
+        }
+        public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken token)
+        {
+            if (original is not { } before) return ValueTask.FromResult(new ControlResult(true, "nothing held"));
+            if (IgnoreWrites) return ValueTask.FromResult(ControlResult.Rejected("恢复后回读不一致。"));
+            Current = before;
+            original = null;
+            return ValueTask.FromResult(new ControlResult(true, "released"));
         }
     }
 }

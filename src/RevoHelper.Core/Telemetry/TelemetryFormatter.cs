@@ -14,7 +14,14 @@ public static class TelemetryFormatter
             FormatValue(telemetry.UsagePercent, "%"),
             telemetry.Asleep && telemetry.TemperatureC is null ? Asleep : FormatValue(telemetry.TemperatureC, "°C"),
             FormatValue(telemetry.PowerWatts, " W", includeSpace: false),
-            telemetry.Asleep && telemetry.FrequencyMhz is null ? Asleep : FormatFrequency(telemetry));
+            telemetry.Asleep && telemetry.FrequencyMhz is null ? Asleep : FormatFrequency(telemetry),
+            telemetry.Asleep ? "" : FormatVoltage(telemetry.VoltageV));
+
+    /// <summary>Two decimals, as monitoring tools show a rail; empty when there is no reading.</summary>
+    private static string FormatVoltage(double? volts) =>
+        volts is double value && double.IsFinite(value) && value > 0
+            ? value.ToString("0.00", CultureInfo.InvariantCulture) + " V"
+            : "";
 
     private static string FormatFrequency(DeviceTelemetry telemetry)
     {
@@ -57,4 +64,5 @@ public sealed record FormattedTelemetry(
     string Usage,
     string Temperature,
     string Power,
-    string Frequency);
+    string Frequency,
+    string Voltage = "");

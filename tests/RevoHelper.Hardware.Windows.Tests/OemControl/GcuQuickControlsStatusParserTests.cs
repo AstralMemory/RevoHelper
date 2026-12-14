@@ -5,12 +5,13 @@ namespace RevoHelper.Hardware.Windows.Tests.OemControl;
 
 public sealed class GcuQuickControlsStatusParserTests
 {
+    // A key left out or not understood stays unknown; the keys that were named still count.
     [Theory]
-    [InlineData("{\"WinKey\":\"WINKEY_UNLOCK\"}")]
-    [InlineData("{\"WinKey\":\"WINKEY_UNLOCK\",\"FnKey\":\"FNKEY_UNLOCK\",\"OSD\":\"unknown\"}")]
-    public void ParseShortcuts_DoesNotInventMissingOrUnrecognizedStates(string payload)
+    [InlineData("{\"WinKey\":\"WINKEY_UNLOCK\"}", true, null)]
+    [InlineData("{\"WinKey\":\"WINKEY_UNLOCK\",\"FnKey\":\"FNKEY_UNLOCK\",\"OSD\":\"unknown\"}", true, true)]
+    public void ParseShortcuts_DoesNotInventMissingOrUnrecognizedStates(string payload, bool winKey, bool? fnKey)
     {
-        Assert.Null(GcuQuickControlsStatusParser.ParseShortcuts(payload));
+        Assert.Equal(new ShortcutState(winKey, fnKey, null), GcuQuickControlsStatusParser.ParseShortcuts(payload));
     }
 
     [Theory]
@@ -239,6 +240,48 @@ public sealed class GcuQuickControlsStatusParserTests
 
         Assert.Equal(new ShortcutState(true, false, true), state);
     }
+
+    // Like the official console, each key on its own: one left out or not understood leaves the others shown.
+    [Theory]
+    [InlineData("""{ "FnKey":"FNKEY_UNLOCK" }""", null, true, null)]
+    [InlineData("""{ "WinKey":"WINKEY_LOCK", "OSD":"OSD_HIDDEN_ON", "FnKey":"SOMETHING_NEW" }""", false, null, false)]
+    public void ParseShortcuts_KeepsEachNamedKey(string payload, bool? winKey, bool? fnKey, bool? osd) =>
+        Assert.Equal(new ShortcutState(winKey, fnKey, osd), GcuQuickControlsStatusParser.ParseShortcuts(payload));
+
+    [Theory]
+    [InlineData("""{ "GPUMode":1 }""")]
+    [InlineData("""{ "WinKey":"SOMETHING_NEW" }""")]
+    [InlineData("not-json")]
+    public void ParseShortcuts_WithNoKeyUnderstood_IsNoState(string payload) =>
+        Assert.Null(GcuQuickControlsStatusParser.ParseShortcuts(payload));
+
+    // S13: this machine's Setting/Status logged WinKey=? — a spelling other than WINKEY_UNLOCK/WINKEY_LOCK. The
+    // official console shows the key unlocked whenever the status contains "UNLOCK" (case as written); an explicit
+    // LOCK is locked, and anything else stays unknown instead of being taken as locked.
+    [Theory]
+    [InlineData("WINKEY_UNLOCK", true)]
+    [InlineData("UNLOCK", true)]
+    [InlineData("WINKEY_UNLOCKED", true)]
+    [InlineData("winkey_unlock", true)]
+    [InlineData("WINKEY_LOCK", false)]
+    [InlineData("LOCK", false)]
+    [InlineData("WINKEY_LOCKED", false)]
+    [InlineData("Unlock", null)]
+    [InlineData("SOMETHING_NEW", null)]
+    [InlineData("1", null)]
+    public void WinKey_ReadsLikeTheOfficialConsole(string status, bool? unlocked) =>
+        Assert.Equal(unlocked, GcuQuickControlsStatusParser.ParseShortcut(
+            $$"""{"WinKey":"{{status}}"}""", ShortcutControl.WinKey));
+
+    // A field not understood is logged with its JSON kind, and with the word itself only when it is a short
+    // enum-like word, so the log can show which spelling a machine uses without copying anything else.
+    [Theory]
+    [InlineData("""{"WinKey":"WINKEY_NEW"}""", "WinKey=?(String:WINKEY_NEW) FnKey=- OSD=- CopilotKey=-")]
+    [InlineData("""{"WinKey":"Not a word!"}""", "WinKey=?(String,11) FnKey=- OSD=- CopilotKey=-")]
+    [InlineData("""{"WinKey":1,"FnKey":"FNKEY_UNLOCK"}""", "WinKey=?(Number) FnKey=on OSD=- CopilotKey=-")]
+    [InlineData("""{"WinKey":"WINKEY_UNLOCKED","OSD":null}""", "WinKey=on FnKey=- OSD=?(Null) CopilotKey=-")]
+    public void DescribeKeyFields_GivesAnUnknownValuesKindAndOnlyAnEnumLikeWord(string payload, string expected) =>
+        Assert.Equal(expected, GcuQuickControlsStatusParser.DescribeKeyFields(payload, deviceSwitchStatus: false));
 
     [Fact]
     public void ParseKeyboardLighting_ReadsPowerStatus()

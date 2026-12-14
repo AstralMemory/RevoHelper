@@ -22,6 +22,44 @@ public sealed class WindowsPawnIoModuleResourceTests
     }
 
     [Fact]
+    public void AmdModules_ComeFromTheLibreHardwareMonitor096RuntimeAssembly()
+    {
+        var assembly = WindowsPawnIoModule.LibreHardwareMonitorAssembly;
+
+        Assert.True(WindowsPawnIoModule.IsExpectedLibreHardwareMonitor(assembly), assembly.GetName().Version?.ToString());
+        // The reference assembly carries no resources; finding them proves this is the runtime assembly.
+        Assert.Contains(WindowsPawnIoModule.LibreHardwareMonitorRyzenSmuResource, assembly.GetManifestResourceNames());
+        Assert.Contains(WindowsPawnIoModule.LibreHardwareMonitorAmdFamily17Resource, assembly.GetManifestResourceNames());
+    }
+
+    [Fact]
+    public void LhmRyzenSmuModule_ExposesTheCodeNameVersionAndCommandEntryPoints()
+    {
+        var moduleText = ReadLhmModule(WindowsPawnIoModule.LibreHardwareMonitorRyzenSmuResource);
+
+        Assert.Contains(AmdCurveProtocol.SendFunction, moduleText, StringComparison.Ordinal);
+        Assert.Contains(AmdCurveProtocol.CodeNameFunction, moduleText, StringComparison.Ordinal);
+        Assert.Contains(AmdCurveProtocol.SmuVersionFunction, moduleText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LhmAmdFamily17Module_ExposesTheSmnReadEntryPoint()
+    {
+        var moduleText = ReadLhmModule(WindowsPawnIoModule.LibreHardwareMonitorAmdFamily17Resource);
+
+        Assert.Contains(AmdCurveProtocol.ReadSmnFunction, moduleText, StringComparison.Ordinal);
+    }
+
+    private static string ReadLhmModule(string resourceName)
+    {
+        using var stream = WindowsPawnIoModule.LibreHardwareMonitorAssembly.GetManifestResourceStream(resourceName);
+        Assert.NotNull(stream);
+        using var memory = new MemoryStream();
+        stream.CopyTo(memory);
+        return Encoding.ASCII.GetString(memory.ToArray());
+    }
+
+    [Fact]
     public void EmbeddedIntelMsrModule_ContainsReadAndWriteEntryPoints()
     {
         const string resourceName = "RevoHelper.Resources.PawnIo.IntelMSR-0.2.10.bin";

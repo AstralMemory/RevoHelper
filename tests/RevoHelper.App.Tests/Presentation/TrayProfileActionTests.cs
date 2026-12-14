@@ -16,7 +16,9 @@ public sealed class TrayProfileActionTests
             item => Assert.Equal(("狂暴模式 · 高能", new PlatformModeSelection(PlatformMode.TurboHigh)), (item.Label, item.Selection)),
             item => Assert.Equal(("自定义方案 1", new PlatformModeSelection(PlatformMode.Custom, 1)), (item.Label, item.Selection)),
             item => Assert.Equal(("自定义方案 2", new PlatformModeSelection(PlatformMode.Custom, 2)), (item.Label, item.Selection)),
-            item => Assert.Equal(("自定义方案 3", new PlatformModeSelection(PlatformMode.Custom, 3)), (item.Label, item.Selection)));
+            item => Assert.Equal(("自定义方案 3", new PlatformModeSelection(PlatformMode.Custom, 3)), (item.Label, item.Selection)),
+            item => Assert.Equal(("自定义方案 4", new PlatformModeSelection(PlatformMode.Custom, 4)), (item.Label, item.Selection)),
+            item => Assert.Equal(("自定义方案 5", new PlatformModeSelection(PlatformMode.Custom, 5)), (item.Label, item.Selection)));
     }
 
     [Theory]

@@ -26,6 +26,12 @@ The complete upstream LHM third-party notice is retained at
 The 0.2.2 archive is also included as a separately identified Base64 source
 attachment in the generated `Third-Party.txt`.
 
+RevoHelper itself also loads two of these embedded modules, unmodified, from the
+LibreHardwareMonitorLib 0.9.6 resources: `RyzenSMU`, for the AMD Curve Optimizer
+Beta (reading per-core curve values and sending the all-core offset), and
+`AMDFamily17`, for reading the CCD and core layout. RevoHelper does not modify,
+replace or install these modules or the PawnIO driver.
+
 ## PawnIO.Modules IntelMSR 0.2.10
 
 RevoHelper embeds the official signed `IntelMSR.bin` module from PawnIO.Modules

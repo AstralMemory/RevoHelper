@@ -13,6 +13,7 @@ public static class LibreSensorDescriptorFactory
             SensorType.Power => SensorValueKind.Power,
             SensorType.Clock => SensorValueKind.Clock,
             SensorType.SmallData => SensorValueKind.Memory,
+            SensorType.Voltage => SensorValueKind.Voltage,
             _ => (SensorValueKind?)null
         };
 

@@ -2,6 +2,10 @@ namespace RevoHelper.Core.Control;
 
 public sealed record LiquidCoolingReconnectResult(bool Attempted, bool Connected, LiquidCoolingState? State = null);
 
+/// <summary>What the coordinator holds, for an action that cancels it and then turns out to have changed nothing.</summary>
+public sealed record LiquidCoolingReconnectMemory(string? Device, bool WasConnected, bool Suppressed,
+    DateTimeOffset? Deadline, DateTimeOffset? NextAttempt);
+
 /// <summary>
 /// Session-only recovery for a previously confirmed device. It never discovers or
 /// selects devices. The caller serializes its callbacks with manual device actions.
@@ -31,6 +35,8 @@ public sealed class LiquidCoolingReconnectCoordinator(Func<DateTimeOffset>? utcN
         {
             if (suppressed) return;
             if (state.IsPriming) { CancelCore(true); return; }
+            // A reply without the connection fields says nothing about the link: it is not a disconnect either.
+            if (!state.HasConnectionReadback) return;
             if (state.Connected && !string.IsNullOrWhiteSpace(state.SelectedDeviceId))
             {
                 rememberedDevice = state.SelectedDeviceId;
@@ -67,6 +73,24 @@ public sealed class LiquidCoolingReconnectCoordinator(Func<DateTimeOffset>? utcN
         lock (stateGate) CancelCore(true);
     }
 
+    public LiquidCoolingReconnectMemory Capture()
+    {
+        lock (stateGate) return new(rememberedDevice, wasConnected, suppressed, deadline, nextAttempt);
+    }
+
+    /// <summary>Puts back what <see cref="Capture"/> found. An attempt cancelled meanwhile stays cancelled.</summary>
+    public void Restore(LiquidCoolingReconnectMemory memory)
+    {
+        ArgumentNullException.ThrowIfNull(memory);
+        lock (stateGate)
+        {
+            revision++;
+            rememberedDevice = memory.Device; wasConnected = memory.WasConnected; suppressed = memory.Suppressed;
+            deadline = memory.Deadline; nextAttempt = memory.NextAttempt;
+            ExpireCore();
+        }
+    }
+
     public async Task<LiquidCoolingReconnectResult> TryReconnectAsync(
         Func<CancellationToken, ValueTask<LiquidCoolingState?>> readState,
         Func<string, CancellationToken, ValueTask<ControlResult>> connectSameDevice,
@@ -92,7 +116,7 @@ public sealed class LiquidCoolingReconnectCoordinator(Func<DateTimeOffset>? utcN
             if (!IsCurrent(version)) return new(false, false);
             Observe(state);
             if (state?.Connected == true) return new(false, true, state);
-            if (state is not { CanControl: true, IsPriming: false }
+            if (state is not { HasConnectionReadback: true, CanControl: true, IsPriming: false }
                 || !string.Equals(state.SelectedDeviceId, device, StringComparison.OrdinalIgnoreCase)
                 || !IsCurrent(version)) return new(false, false, state);
             attempt.Token.ThrowIfCancellationRequested();

@@ -18,4 +18,11 @@ public sealed class NullProcessorFrequencyLimitController : IProcessorFrequencyL
         current = policy;
         return ValueTask.FromResult(new ControlResult(true, "未接入 Windows 频率控制器；仅保留本地状态。"));
     }
+
+    public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        current = ProcessorFrequencyLimitPolicy.Uniform(0);
+        return ValueTask.FromResult(new ControlResult(true, "未接入 Windows 频率控制器；仅保留本地状态。"));
+    }
 }

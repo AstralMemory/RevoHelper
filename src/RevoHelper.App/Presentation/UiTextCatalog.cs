@@ -45,6 +45,10 @@ public static class UiTextCatalog
         ["已关闭并回读确认。"] = " turned off and verified.",
         ["已启用并回读确认。"] = " enabled and verified.",
         ["已禁用并回读确认。"] = " disabled and verified.",
+        ["当前已开启，已同步显示。"] = " is already on; the switch now shows it.",
+        ["当前已关闭，已同步显示。"] = " is already off; the switch now shows it.",
+        ["当前已启用，已同步显示。"] = " is already enabled; the switch now shows it.",
+        ["当前已禁用，已同步显示。"] = " is already disabled; the switch now shows it.",
         ["写入后未得到目标状态回读。"] = " change was sent, but the readback did not confirm it.",
         ["命令已发送，但设备状态接口未返回该项，无法确认实际状态。"] = ": command sent, but the device status did not include it; the actual state is unconfirmed.",
         ["命令已发送，但 OEM 状态未返回该项，无法确认实际状态。"] = ": command sent, but the OEM status did not include it; the actual state is unconfirmed."
@@ -86,6 +90,8 @@ public static class UiTextCatalog
         PrefixedRule("当前：", @"(.+) · 更改后需要重启生效$", m => $"Current: {TranslateKnown(m.Groups[1].Value)} · Restart after changing"),
         PrefixedRule("当前：", @"(.+)$", m => "Current: " + TranslateKnown(m.Groups[1].Value)),
         PrefixedRule("状态：", @"(.+)$", m => "Status: " + TranslateKnown(m.Groups[1].Value)),
+        PrefixedRule("上一次切换还没完成，完成后切换到", @"(.+)…$", m => $"Switching to {TranslateKnown(m.Groups[1].Value)} after the current switch…"),
+        PrefixedRule("限充正在启动或切换，完成后切换到", @"(.+)…$", m => $"Switching to {TranslateKnown(m.Groups[1].Value)} once the charge limit is ready…"),
         PrefixedRule("添加：", @"(.+)$", m => "Added: " + m.Groups[1].Value),
         PrefixedRule("上次选择：", @"(.+)$", m => "Last selected: " + TranslateKnown(m.Groups[1].Value)),
         Rule(@"^(\d+) 秒$", m => m.Groups[1].Value + " s"),
@@ -93,6 +99,15 @@ public static class UiTextCatalog
         Rule(@"^(\d+) 小时$", m => m.Groups[1].Value + " h"),
         Rule(@"^(\d+) 核 · (\d+) 线程$", m => $"{m.Groups[1].Value} cores · {m.Groups[2].Value} threads"),
         Rule(@"^([\d.]+) (GB|MB) 显存$", m => $"{m.Groups[1].Value} {m.Groups[2].Value} VRAM"),
+        // The power supply after the battery level on the home page, drawn smaller than the level.
+        Rule(@"^ · (接电|充电中|电池供电)$", m => " · " + m.Groups[1].Value switch
+        {
+            "接电" => "Plugged in",
+            "充电中" => "Charging",
+            _ => "On battery"
+        }),
+        // "Draw" rather than "Discharging": the longer word leaves the bars too short to read.
+        Rule(@"^ · 放电 ([\d.]+) W$", m => $" · Draw {m.Groups[1].Value} W"),
         PrefixedRule("固件：", @"(.+) · 仪表(正常|异常)$", m => $"Firmware: {m.Groups[1].Value} · Meter {(m.Groups[2].Value == "正常" ? "normal" : "fault")}"),
         Rule(@"^(CPU|GPU) 曲线最高温度：(\d+)℃$", m => $"{m.Groups[1].Value} curve maximum: {m.Groups[2].Value} °C"),
         Rule(@"^(.+) · 风扇曲线仅供参考$", m => $"{TranslateKnown(m.Groups[1].Value)} · Reference fan curve"),
@@ -153,7 +168,35 @@ public static class UiTextCatalog
         PrefixedRule("已应用并回读：PL1 ", @"(.+) W / PL2 (.+) W。$", m => $"Applied and verified: PL1 {m.Groups[1].Value} W / PL2 {m.Groups[2].Value} W."),
         Rule(@"^(设置定时关机失败|取消定时关机失败)（退出码 (-?\d+)）([\s\S]*)$", m => $"{TranslateKnown(m.Groups[1].Value)} (exit code {m.Groups[2].Value}){m.Groups[3].Value}"),
         PrefixedRule("驱动生效上限 ", @"([\d.]+) W，显卡最大 ([\d.]+) W。$", m => $"Driver limit in effect: {m.Groups[1].Value} W; GPU maximum: {m.Groups[2].Value} W."),
-        Rule(@"^(简短|完整)报告 · (\d+) 字$", m => $"{(m.Groups[1].Value == "简短" ? "Brief" : "Full")} report · {m.Groups[2].Value} characters"),
+        PrefixedRule("最近读数：", @"(功耗可用|功耗缺失) · (温度可用（(?:CPU 传感器|官方服务|系统温区)）|温度缺失)$",
+            m => $"Latest readings: {TranslateKnown(m.Groups[1].Value)} · {TranslateKnown(m.Groups[2].Value)}"),
+        Rule(@"^(简短报告|完整报告|AMD 基准报告|AMD 调校后报告) · (\d+) 字$", m => $"{TranslateKnown(m.Groups[1].Value)} · {m.Groups[2].Value} characters"),
+        // AMD Curve Optimizer Beta. Steps use a typographic minus (U+2212).
+        Rule(@"^(\u2212?\d+) 步$", m => $"{m.Groups[1].Value} steps"),
+        PrefixedRule("未在 AMD 笔记本上实测。当前请求 ", @"(\u2212?\d+) 步。可能死机、重启或丢失未保存的数据。请先保存工作。$",
+            m => $"Not tested on an AMD laptop yet. This requests {m.Groups[1].Value} steps. The system may freeze or restart, and unsaved data may be lost. Save your work first."),
+        PrefixedRule("上次核对 ", @"(\d+)/(\d+) 核返回 (\u2212?\d+) 步 (\d{2}:\d{2})(（之后状态可能已变化，需重新读取）)?$",
+            m => $"Last check: {m.Groups[1].Value}/{m.Groups[2].Value} cores returned {m.Groups[3].Value} steps at {m.Groups[4].Value}" + AmdCurveStale(m.Groups[5])),
+        PrefixedRule("上次核对：各核心返回的值不同 ", @"(\d{2}:\d{2})(（之后状态可能已变化，需重新读取）)?$",
+            m => $"Last check: the cores returned different values at {m.Groups[1].Value}" + AmdCurveStale(m.Groups[2])),
+        PrefixedRule("所有核心已返回 ", @"(\u2212?\d+) 步，当前已是该值，未发送。$",
+            m => $"All cores already return {m.Groups[1].Value} steps; nothing was sent."),
+        PrefixedRule("已核对零偏移：", @"(\d+)/(\d+) 核两轮均返回 0 步。不代表已恢复 BIOS 原来的曲线。$",
+            m => $"Zero offset checked: {m.Groups[1].Value}/{m.Groups[2].Value} cores returned 0 steps in both rounds. This does not mean the BIOS curve is back."),
+        PrefixedRule("已核对：", @"(\d+)/(\d+) 核两轮均返回 (\u2212?\d+) 步。只确认处理器返回的步数，不代表实际降压或稳定。$",
+            m => $"Checked: {m.Groups[1].Value}/{m.Groups[2].Value} cores returned {m.Groups[3].Value} steps in both rounds. This only confirms the steps the processor reports, not a lower voltage or stability."),
+        PrefixedRule("已请求零偏移，但只有 ", @"(\d+)/(\d+) 核两轮返回 0 步，恢复未确认。未自动重试。$",
+            m => $"Zero offset requested, but only {m.Groups[1].Value}/{m.Groups[2].Value} cores returned 0 steps in both rounds. Not confirmed; nothing was retried."),
+        PrefixedRule("零偏移请求的发送结果不明，", @"(\d+)/(\d+) 核两轮返回 0 步，恢复未确认。未重发。$",
+            m => $"The zero-offset request may not have been sent; {m.Groups[1].Value}/{m.Groups[2].Value} cores returned 0 steps in both rounds. Not confirmed; nothing was resent."),
+        PrefixedRule("发送结果不明：", @"(\d+)/(\d+) 核两轮返回 (\u2212?\d+) 步。未重发，请先读取当前值。$",
+            m => $"Send result unknown: {m.Groups[1].Value}/{m.Groups[2].Value} cores returned {m.Groups[3].Value} steps in both rounds. Nothing was resent; read the current value first."),
+        PrefixedRule("已接收，未核对：", @"(\d+)/(\d+) 核两轮返回 (\u2212?\d+) 步。未重发，请先读取当前值。$",
+            m => $"Accepted, not confirmed: {m.Groups[1].Value}/{m.Groups[2].Value} cores returned {m.Groups[3].Value} steps in both rounds. Nothing was resent; read the current value first."),
+        Rule(@"^(\d+)/(\d+) 核返回 (\u2212?\d+) 步。$",
+            m => $"{m.Groups[1].Value}/{m.Groups[2].Value} cores returned {m.Groups[3].Value} steps."),
+        Rule(@"^(\d+)/(\d+) 核返回可辨认且两轮一致的读数，结果未确认。$",
+            m => $"{m.Groups[1].Value}/{m.Groups[2].Value} cores returned readable values that matched in both rounds. Not confirmed."),
         Rule(@"^([\s\S]+) 部分状态未读取：([\s\S]+)$", m => Translate(m.Groups[1].Value, "en-US") + " Some statuses were not read: " + TranslateStatusDetails(m.Groups[2].Value)),
         Rule($@"^(.+)({Alternation(LabelEndings.Keys)})$", m => TranslateKnown(m.Groups[1].Value) + LabelEndings[m.Groups[2].Value]),
         // Last: a known prefix before "：" or " · ", followed by a native detail that stays as reported.
@@ -172,6 +215,8 @@ public static class UiTextCatalog
     }
 
     private static string TranslateKnown(string text) => English.TryGetValue(text, out var translated) ? translated : text;
+    private static string AmdCurveStale(Group group) =>
+        group.Success ? " (the state may have changed since; read again)" : string.Empty;
     private static string TranslateStatusDetails(string text) =>
         string.Join("; ", text.Split('；').Select(part => Translate(part, "en-US")));
 
@@ -290,8 +335,14 @@ public static class UiTextCatalog
 保存为我的方案	Save my preset
 背景不透明度	Background opacity
 冰海呼吸	Ice breathing
-默认对所有核心使用同一个上限，同时写入当前电源方案 AC / DC 的处理器 Class 0、Class 1 与 Class 2。处理器有大小核时，可以打开“分别限制 P 核与 E 核”分开设置。仅在本次 RevoHelper 会话持有，退出或异常恢复时还原；部分固件仍可能忽略。	Uses one cap for all cores by default, written to processor classes 0, 1 and 2 on AC and battery in the current power plan. On processors with P- and E-cores, turn on “Separate P-core and E-core limits” to set them apart. Held only for this session and restored on exit. Some firmware may ignore it.
-仅在处理器同时有性能核（P 核）和能效核（E 核）时显示，核心类型以 Windows 报告为准。打开后两类核心各用一个上限，比如只压低 P 核来换取更低的温度和噪音；关闭后恢复为同一个上限。这个选择随当前档位保存。	Shown only when the processor has performance cores (P-cores) and efficiency cores (E-cores), as reported by Windows. When on, each type gets its own cap, for example a lower P-core cap for less heat and noise; when off, one cap covers all cores again. This choice is saved with the current profile.
+每个档位各自保存开关和数值。默认对所有核心使用同一个上限，同时写入当前电源方案 AC / DC 的处理器 Class 0、Class 1 与 Class 2。滑条最右一格是“不限”：本档不设上限，只撤销 RevoHelper 自己设的上限。处理器有大小核时，可以打开“分别限制 P 核与 E 核”分开设置。仅在本次 RevoHelper 会话持有，退出或异常恢复时还原；部分固件仍可能忽略。	Each profile keeps its own switch and value. Uses one cap for all cores by default, written to processor classes 0, 1 and 2 on AC and battery in the current power plan. The last notch on the slider is “No limit”: the profile sets no cap and only removes one RevoHelper set. On processors with P- and E-cores, turn on “Separate P-core and E-core limits” to set them apart. Held only for this session and restored on exit. Some firmware may ignore it.
+仅在处理器同时有性能核（P 核）和能效核（E 核）时显示，核心类型以 Windows 报告为准。打开后两类核心各用一个上限，比如只压低 P 核来换取更低的温度和噪音；关闭后恢复为同一个上限。这个选择随当前档位保存。上限为“不限”时不能分开设置。	Shown only when the processor has performance cores (P-cores) and efficiency cores (E-cores), as reported by Windows. When on, each type gets its own cap, for example a lower P-core cap for less heat and noise; when off, one cap covers all cores again. This choice is saved with the current profile. Not available while the cap is set to no limit.
+不限	No limit
+频率回读 · 正在更新	Frequency readback · updating
+频率回读 · 未确认	Frequency readback · unconfirmed
+已打开频率限制，当前为“不限”，未写入任何设置；选择数值后才会生效。	Frequency limit on, set to no limit: nothing was written. It applies once you pick a value.
+已打开频率限制，当前为“不限”，未写入任何设置；但设置保存失败，重启后不会保留。	Frequency limit on, set to no limit: nothing was written. Saving the settings failed, so this is not kept after a restart.
+没有本程序设置的频率上限。	No frequency limit set by this app.
 橙色 #FF7000	Orange #FF7000
 持续负载的主要功耗上限	Power limit for sustained workloads
 触摸板开关	Touchpad switch
@@ -383,7 +434,7 @@ public static class UiTextCatalog
 不安装也会在登录后自动连接水冷；但安装该小组件后开机登录前就能连上。	The cooler connects after sign-in even without this; install the helper to connect before sign-in.
 开启后可调整 TGP、Dynamic Boost 与频率偏移；关闭时统一锁定。	Unlocks TGP, Dynamic Boost and clock offsets. Turn off to lock all three.
 开始倒计时	Start countdown
-可能有1-2秒的切换延迟	Profile switching may take 1–2 seconds.
+切换可能需要几秒，请稍候	Switching can take a few seconds.
 可能改写功耗策略；可临时停止或恢复，不会修改开机启动类型。	May change power policy. Temporary stop/restore does not change its startup type.
 可能无法调节超过机械革命官方预设的功耗 PL 值。例如平衡模式默认最高 85 W，该限制无法被突破，但可以向下调整。若想尝试自定义调整，请使用狂暴模式，或在自定义模式方案中细调。	OEM presets can impose power ceilings, such as 85 W in Balanced mode. Lower limits may work; use Turbo or Custom for more control.
 空闲时临时限频，忙碌或切换档位即恢复；不改原设置。	Temporarily limits clocks when idle. Restores when busy or changing profiles; original settings are kept.
@@ -457,15 +508,20 @@ RevoHelper 程序文件已被移到回收站。请退出 RevoHelper，再从保�
 首次注水与排气流程	Initial filling and air purge
 刷新率	Refresh rate
 刷新率由 Windows 当前显示路径实时枚举。	Available refresh rates come from the current Windows display path.
-水泵状态	Pump status
+水泵设定	Pump setting
 水冷灯	Cooler light
-水冷箱风扇状态	Cooler fan status
+水冷箱风扇设定	Cooler fan setting
 按所选时长进入深度睡眠	Enter deep sleep after the selected time
 瞬时高负载功耗墙 (PL4)	Peak power limit (PL4)
 速度	Speed
 添加程序…	Add program…
 停止所选服务	Stop selected services
 图形	Graphics
+内存	Memory
+电池	Battery
+未检测到电池	No battery
+处理器报告的核心电压。Intel 处理器报告的是请求电压（VID，读不到整体值时取最高的核心），实际供电电压需另行测量。	Core voltage reported by the processor. Intel processors report the voltage they request (VID; the highest core when there is no overall value), so the actual supply voltage needs a separate measurement.
+显卡驱动报告的核心电压。	Core voltage reported by the graphics driver.
 拖动图中点位，或在下方输入转速比例	Drag the curve points or enter fan percentages below
 网络摄像头开关	Camera switch
 无线网络	Wireless network
@@ -570,8 +626,24 @@ XtuService、dptftcs 与 ipfsvc 属于 Intel 平台服务，不是机械革命�
 所选服务已停止，并已重新检测状态。	The selected services have stopped; their states have been rechecked.
 未运行	Not running
 未连接	Disconnected
+官方报告已连接，蓝牙未确认	Connected (OEM), Bluetooth unconfirmed
+连接状态未确认	Connection unconfirmed
+水冷连接状态未确认，未发送连接命令。	The cooler's connection state is unconfirmed; no connect command was sent.
+GCU 未返回水冷连接状态，未发送连接命令。	GCU did not report the cooler's connection; no connect command was sent.
+断开未完成，水冷仍处于连接状态。	Disconnect did not complete; the cooler is still connected.
+水冷已断开。	Cooler disconnected.
+断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。	Disconnect not confirmed. Automatic connection is paused; connect manually on this page to resume it.
+官方报告已连接，蓝牙链路未确认。	The OEM reports a connection. The Bluetooth link is unconfirmed.
+水冷状态未确认。	The cooler status could not be confirmed.
+连接过程被中断，请检查水冷状态。	Connection was interrupted. Check the cooler status.
+水冷设备或控制状态已改变，未继续连接。	The cooler or its control state changed. Connection stopped.
+Windows 与官方服务均报告水冷已连接。	Windows and the OEM service both report the cooler connected.
+未确认原设备已断开或仍可控制，未继续连接。	Could not confirm disconnection and control of the original cooler. Reconnection stopped.
+已请求连接，Windows 尚未确认蓝牙链路。	Connection requested. Windows has not confirmed the Bluetooth link.
 已连接	Connected
 已停止	Stopped
+已开启	On
+已关闭	Off
 状态未知	Unknown
 未设置	Not set
 即将关机	Shutting down soon
@@ -663,7 +735,6 @@ OEM 功耗档案暂未读取 · 当前仅保留本地草稿	OEM power profile no
 当前临时上限：3 GHz（不提高已有更低限制）	Temporary limit: 3 GHz (does not raise an existing lower limit)
 尚无开机连接记录。	No startup connection record yet.
 RevoHelper可以与官方控制台共存，不会停用或禁用它们	RevoHelper can coexist with the OEM console without stopping or disabling it.
-设置已打开 · 可管理启动、冲突服务与界面选项	Settings open · Startup, other services and interface options
 设置保存失败 · 未修改现有状态	Settings could not be saved · Existing settings unchanged
 自动刷新率已开启：DC 使用最低刷新率，AC 恢复偏好刷新率。	Automatic refresh rate is on: lowest rate on battery, preferred rate on AC.
 自动刷新率已关闭。	Automatic refresh rate is off.
@@ -682,7 +753,6 @@ RevoHelper 键盘灯光方案 (*.revolight.json)|*.revolight.json	RevoHelper key
 关闭窗口	Close
 窗口缩放	Window scale
 设置独立监控小窗的位置和显示内容。	Choose the floating monitor's position and readings.
-性能监控设置已展开	Performance monitor settings open
 单色静态	Static
 呼吸	Breathing
 波浪	Wave
@@ -720,9 +790,9 @@ OEM 档位与对应的 Windows 频率策略已同步。	OEM profile and Windows 
 狂暴 · 静音策略预览 · 未向硬件发送指令	Turbo Quiet preview · No hardware commands sent
 狂暴 · 高能策略预览 · 未向硬件发送指令	Turbo High preview · No hardware commands sent
 已恢复当前档位 OEM 功耗读取值 · 未写入硬件	OEM power values restored to the draft · No hardware writes
-性能调整面板已展开	Performance settings open
 官方灯光控制通道未接入。	OEM lighting control is unavailable.
 官方快捷控制通道未接入。	OEM quick controls are unavailable.
+未能读取触摸板当前状态，未发送命令，以免把开关切反。请稍后重试。	Could not read the touchpad's current state, so nothing was sent, to avoid switching it the wrong way. Please try again shortly.
 Windows 通用开关与官方按键状态已读取。	Windows switches and OEM key status read.
 强冷运行中，风扇保持最大转速。	Full-speed cooling is on.
 强冷已关闭，风扇由当前 OEM 档位管理。	Full-speed cooling is off; the current OEM profile controls the fans.
@@ -786,6 +856,10 @@ GCU 已记住此设备，但扫描列表暂为空；可以点击连接重试。	
 已有更新的档位请求，跳过旧档位复查。	A newer profile request exists; skipping the check of the older one.
 正在核对并恢复上次控制状态，尚未发送档位指令…	Checking and restoring the previous control state; no profile command sent yet…
 正在准备切换整机档位…	Preparing to switch the profile…
+供电状态变了，这次档位切换已取消，请重新选择。	Power source changed; switch cancelled. Choose again.
+档位已在别处切换，这次档位切换已取消。	Profile changed elsewhere; switch cancelled.
+无法确认当前档位，这次档位切换已取消，请重新选择。	Couldn't confirm the current profile; switch cancelled. Choose again.
+限充等待超过一分钟，这次档位切换已取消，请重新选择。	Charge limit took over a minute; switch cancelled. Choose again.
 已启用水冷自动连接；登录与睡眠唤醒后会尝试连接上次设备。	Cooler auto-connect is on; the last device will be tried after sign-in and wake.
 已关闭水冷自动连接；仍可在本页手动连接。	Cooler auto-connect is off; you can still connect on this page.
 当前已启用	Currently on
@@ -807,6 +881,7 @@ GCU 未返回 CPU 功耗状态	GCU did not report CPU power status
 官方水冷控制通道未接入。	OEM cooler control is not connected.
 水冷自动连接当前不可执行。	Cooler auto-connect cannot run now.
 断开水冷失败	Disconnecting the cooler failed
+水冷连接命令失败	The cooler connect command failed
 启动注水模式失败	Starting priming failed
 重设水冷失败	Resetting the cooler failed
 电源与电池状态已读取。	Power and battery status read.
@@ -1027,6 +1102,15 @@ Mini LED 局部调光切换失败	Switching Mini LED local dimming failed
 已保留当前整机档位，后续策略未完全应用	Kept the current profile; follow-up policies were not fully applied
 整机档位切换异常	Profile switch error
 频率策略同步失败	Syncing the frequency policy failed
+其余设置已应用并回读，但撤销本程序设置的频率上限失败	The other settings were applied and read back, but removing the frequency cap this app set failed
+档位请求已撤回，未写入任何设置。	Profile switch cancelled. No settings were written.
+档位已在别处切换，这次修改未应用。	The profile was changed elsewhere, so this change was not applied.
+设置已应用，但保存失败，重启后不会保留；可以再试一次。	Settings applied, but saving them failed, so they are not kept after a restart. Try again.
+设置保存失败，重启后不会保留	Settings could not be saved and will not be kept after a restart
+收到其他档位报告，正在核对当前档位…	Another profile was reported. Checking the current profile…
+收到其他档位报告，但实际档位暂时无法回读，已保留上次确认的档位。	Another profile was reported, but the current profile could not be read. The last confirmed profile is kept.
+PL1 还没有这个档位自己的数值，这次没有写入功耗；把 PL1 也设好后再应用。	PL1 has no value of this profile's own yet, so the power limits were not written. Set PL1 too, then apply.
+PL2 还没有这个档位自己的数值，这次没有写入功耗；把 PL2 也设好后再应用。	PL2 has no value of this profile's own yet, so the power limits were not written. Set PL2 too, then apply.
 已同步 OEM 档位，但频率策略恢复失败	OEM profile synced, but restoring the frequency policy failed
 已同步 OEM 档位，但核对频率策略时发生异常	OEM profile synced, but checking the frequency policy failed
 控制会话恢复同步失败	Restoring the control session failed
@@ -1040,7 +1124,6 @@ GPU 实时状态未获确认；未继续写入	GPU live status not confirmed; wr
 上次的频率恢复仍在进行，暂不读取频率设置。	The previous frequency restoration is still running; frequency settings are not read yet.
 上次的频率恢复仍在进行，暂不写入新的频率限制。	The previous frequency restoration is still running; no new frequency limit is written yet.
 RevoHelper 正在退出，不再写入新的频率限制。	RevoHelper is exiting; no new frequency limit is written.
-已同步当前 OEM 档位；动态节能正在管理频率，未追加写入。	OEM profile synchronized; dynamic power saving is managing the frequency, so nothing more was written.
 动态频率恢复未完成，暂不同步 Windows 频率策略。	Dynamic frequency restoration did not finish; the Windows frequency policy is not synced yet.
 遥测处理异常	Telemetry error
 水冷任务操作失败	Cooler task operation failed
@@ -1057,9 +1140,33 @@ Windows 显示控制器未接入。	Windows display control is not connected.
 常规	General
 界面与窗口	Interface and window
 故障排查	Troubleshooting
-可能冲突的服务	Possibly conflicting services
+官方控制台与 Intel 平台服务	OEM console and Intel platform services
 生成简短报告	Brief report
 生成完整报告	Full report
+简短报告	Brief report
+完整报告	Full report
+AMD 降压对照测试	AMD undervolt comparison
+使用同一负载和档位，各记录 60 秒。此测试只采样，不会调整电压。	Record each run for 60 seconds using the same workload and profile. This test records readings without changing voltage.
+AMD 规格支持 Curve Optimizer；本机固件是否开放尚未验证。	AMD lists Curve Optimizer support for this CPU. Firmware support on this laptop is unverified.
+AMD 规格标注此型号不支持 Curve Optimizer，仍可记录基准。	AMD lists no Curve Optimizer support for this CPU. You can still record a baseline.
+此型号的 Curve Optimizer 规格尚未核实，仍可记录基准。	Curve Optimizer support for this CPU is unknown. You can still record a baseline.
+等待近期 CPU 读数；仍可记录基准。	Waiting for recent CPU readings. You can still record a baseline.
+功耗可用	power available
+功耗缺失	power unavailable
+温度可用（CPU 传感器）	temperature available (CPU sensor)
+温度可用（官方服务）	temperature available (OEM service)
+温度可用（系统温区）	temperature available (system thermal zone)
+温度缺失	temperature unavailable
+已生成 AMD 报告，退出或重启前请保存。	AMD report ready. Save it before exiting or restarting.
+当前 AMD 报告尚未保存。	Your AMD report has not been saved.
+取消记录	Cancel recording
+当前 AMD 报告尚未保存。生成新报告会替换预览，继续吗？	Your AMD report has not been saved. Replace its preview with a new report?
+替换报告	Replace report
+记录基准	Record baseline
+记录调校后	Record after tuning
+AMD 基准报告	AMD baseline report
+AMD 调校后报告	AMD post-tuning report
+正在记录 60 秒。请保持相同负载，完成后可回来查看。	Recording for 60 seconds. Keep the workload running and return here for the results.
 500 字以内，可以直接发 B 站私信或评论。	Up to 500 characters; fits in one Bilibili message or comment.
 另含显卡功耗读数和近 24 小时的运行日志，约需 10 秒，适合保存为文件。	Adds the GPU power readings and the last 24 hours of logs. Takes about 10 seconds; best saved as a file.
 诊断报告内容	Diagnostic report text
@@ -1086,7 +1193,7 @@ Windows 显示控制器未接入。	Windows display control is not connected.
 未能确认官方控制台状态	Console status unknown
 官方控制台仍在运行	Console still running
 长期退出	Always exit
-打开后，每次 RevoHelper 启动时都会退出官方控制中心的窗口和托盘，打开时也会马上退出一次。官方托盘有时会稍后才出现：随 Windows 启动后会在 3 分钟内每 10 秒检查一次；睡眠唤醒或发现官方服务刚启动后也会这样检查，但只退出托盘。	When on, RevoHelper closes the official window and tray every time it starts, and once right away. The official tray can appear later: after starting with Windows it checks every 10 seconds for 3 minutes; after a wake from sleep, or when it finds that the official service has just started, it checks the same way but closes only the tray.
+打开后，每次 RevoHelper 启动时都会退出官方控制中心的窗口和托盘，打开时也会马上退出一次。官方托盘有时会稍后才出现：随 Windows 启动后会在 3 分钟内每 10 秒检查一次；唤醒、解锁、屏幕重新点亮或官方服务重新连接后也会这样检查，但只退出托盘。	When on, RevoHelper closes the official window and tray every time it starts, and once right away. The official tray can appear later: after starting with Windows it checks every 10 seconds for 3 minutes; after wake, unlock, display-on or reconnection to the official service, it checks the same way but closes only the tray.
 长期退出已关闭	Always exit is off
 没能退出官方控制台，可以再试一次	Exit failed. Try again.
 已退出官方控制台，后台服务保留	Exited. Services kept.
@@ -1094,5 +1201,62 @@ Windows 显示控制器未接入。	Windows display control is not connected.
 长期退出已打开，但这次没能退出	Always exit is on, but this exit failed
 长期退出已打开，官方控制台已退出	Always exit on. Console exited.
 长期退出已打开	Always exit is on
+AMD 曲线优化器	AMD Curve Optimizer
+按步统一调整所有核心的电压-频率曲线。负值请求下调曲线，实际效果取决于固件。只在点“应用”时发送一次，不会自动重试；重启后本程序不会重新应用。请勿与 BIOS 或其他工具设置的曲线混用。	Shifts the voltage-frequency curve of all cores by the same number of steps. Negative values request a lower curve; the actual effect depends on the firmware. It is sent once, only when you click Apply, and is never retried; RevoHelper does not apply it again after a restart. Do not combine it with a curve set in the BIOS or by another tool.
+所有核心统一偏移，范围 −30 到 0 步	One offset for all cores, from −30 to 0 steps
+我已保存工作，了解可能死机或丢失数据	I have saved my work and accept that the system may freeze or lose data
+应用	Apply
+读取当前值	Read value
+将滑块归零	Reset to 0
+负值需要先打开上方的确认开关。	Negative values need the confirmation switch above turned on first.
+只移动滑块，不会发送。	Only moves the slider; nothing is sent.
+AMD 调校前后记录（只读）	AMD before/after tuning records (read-only)
+其他设置自动应用，AMD 曲线需手动应用	Other settings apply automatically; the AMD curve applies only when you click Apply
+尚未读取当前值。	Current value not read yet.
+请求零偏移。不能保证恢复 BIOS 原来的曲线。	Requests a zero offset. This may not bring back the curve your BIOS set.
+上次调校后未正常退出，原因未知。未自动重试，请先检查当前值。	RevoHelper did not exit normally after the last curve change; the cause is unknown. Nothing was retried. Check the current value first.
+上次调校的结果没有记录完整。未自动重试，请先检查当前值。	The result of the last curve change was not fully recorded. Nothing was retried. Check the current value first.
+上次的曲线调校记录无法读取。未自动重试，请先检查当前值。	The record of the last curve change could not be read. Nothing was retried. Check the current value first.
+滑块已归零，再点“应用”才生效。	Slider reset to 0. Click Apply to send it.
+上一项曲线操作还在进行，未重复发送。	The previous curve operation is still running; nothing was sent again.
+请先打开“我已保存工作，了解可能死机或丢失数据”开关。	First turn on “I have saved my work and accept that the system may freeze or lose data”.
+其他性能设置正在应用，未发送。请稍后再试。	Another performance change is being applied; nothing was sent. Try again shortly.
+正在发送并回读…	Sending and reading back…
+正在读取处理器的曲线值…	Reading the processor's curve values…
+发送结果不明，未重发。请先读取当前值。	The send result is unknown; nothing was resent. Read the current value first.
+读取没有完成，结果未确认。	The read did not finish; the result is not confirmed.
+AMD 规格页未列出此型号的 Curve Optimizer；本机固件是否开放尚未验证。	AMD's page for this CPU does not list Curve Optimizer. Firmware support on this laptop is unverified.
+请求超出 −30 到 0 步，未发送。	The request is outside −30 to 0 steps; nothing was sent.
+未通过机型和处理器识别，未发送。	The model and processor were not recognized; nothing was sent.
+操作已取消，未发送。	Cancelled; nothing was sent.
+其他硬件工具正在使用 PCI 总线，未发送。请稍后再试。	Another hardware tool is using the PCI bus; nothing was sent. Try again shortly.
+PCI 总线锁曾被异常释放，为安全起见放弃了本次操作，未发送。	The PCI bus lock was abandoned by another program. This operation was dropped for safety; nothing was sent.
+无法取得 PCI 总线锁，未发送。	Could not get the PCI bus lock; nothing was sent.
+无法加载 PawnIO 的 RyzenSMU 模块，未发送。	Could not load the PawnIO RyzenSMU module; nothing was sent.
+无法加载 PawnIO 的 AMDFamily17 模块，未发送。	Could not load the PawnIO AMDFamily17 module; nothing was sent.
+驱动识别的处理器与型号不符，未发送。	The processor the driver reports does not match this model; nothing was sent.
+处理器固件版本无效，未发送。	The processor firmware version is invalid; nothing was sent.
+无法确认核心映射，未发送。	Could not confirm the core layout; nothing was sent.
+核心映射与处理器型号或 Windows 不符，未发送。	The core layout does not match the processor model or Windows; nothing was sent.
+操作超出时间预算，未发送。	The operation ran out of time; nothing was sent.
+处理器识别在操作中发生变化，未发送。	The processor identity changed during the operation; nothing was sent.
+无法再次确认处理器识别，未发送。	Could not confirm the processor identity again; nothing was sent.
+准备期间曲线读数发生变化，未发送。	The curve values changed during preparation; nothing was sent.
+有核心没有返回可辨认的读数，未发送。	Some cores did not return a readable value; nothing was sent.
+无法写入本地操作记录，未发送。	Could not write the local operation record; nothing was sent.
+内部错误，未发送。	Internal error; nothing was sent.
+无法启动后台操作，未发送。	Could not start the background operation; nothing was sent.
+发送后出现内部错误，结果不明，未重发。请先读取当前值。	An internal error occurred after sending. The result is unknown and nothing was resent. Read the current value first.
+无法确认曲线由本程序设置，归零未发送。请完整重启后再读取，并检查 BIOS 或其他调校工具。	Could not confirm that RevoHelper set this curve, so the zero request was not sent. Restart the computer, read again, and check the BIOS or other tuning tools.
+上一次请求还没有核对结果。请先点“读取当前值”。	The previous request has not been checked yet. Click Read value first.
+各核心的曲线值不同，可能是 BIOS 或其他工具的逐核设置，未发送。	The cores have different curve values, possibly per-core settings from the BIOS or another tool; nothing was sent.
+所有核心已返回 0 步，未发送。	All cores already return 0 steps; nothing was sent.
+曲线已被改动，不是本程序上次设置的值。已停止接管，未发送。	The curve was changed and is no longer what RevoHelper last set. RevoHelper stopped managing it; nothing was sent.
+当前曲线不是零，且不是本次运行设置的（可能来自 BIOS、其他工具或程序重启前的设置），未发送。完整重启后再试。	The current curve is not zero and was not set during this run (it may come from the BIOS, another tool, or before RevoHelper restarted); nothing was sent. Restart the computer and try again.
+各核心返回的值不同（逐核设置）。	The cores returned different values (per-core settings).
+曲线读数与上一次请求不符，已停止接管，未发送。	The curve values do not match the previous request. RevoHelper stopped managing the curve; nothing was sent.
+上一次请求已按当前读数核对，本次未发送。请再点一次“应用”。	The previous request was checked against the current values; nothing was sent this time. Click Apply again.
+AMD 曲线操作还在进行，未切换档位。请稍后再试。	An AMD curve operation is still running; the profile was not switched. Try again shortly.
+AMD 曲线操作还在进行，性能设置未应用。请稍后再试。	An AMD curve operation is still running; the performance settings were not applied. Try again shortly.
 """;
 }

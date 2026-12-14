@@ -204,7 +204,10 @@ public sealed class LibreHardwareTelemetrySource : IHardwareTelemetrySource
             // Powered down: the sensors still hold the last reading from before it slept.
             if (discreteGpuGate.Asleep)
             {
-                selected = selected with { UsagePercent = 0, PowerWatts = 0, TemperatureC = null, FrequencyMhz = null };
+                selected = selected with
+                {
+                    UsagePercent = 0, PowerWatts = 0, TemperatureC = null, FrequencyMhz = null, VoltageV = null
+                };
                 asleep = true;
             }
         }
@@ -222,7 +225,14 @@ public sealed class LibreHardwareTelemetrySource : IHardwareTelemetrySource
             selected.MaximumCoreUsagePercent,
             LibreHardwareKindClassifier.Vendor(hardware.HardwareType),
             asleep,
-            InstanceId: GpuInstanceId(hardware));
+            InstanceId: GpuInstanceId(hardware))
+        {
+            FrequencySource = kind.Value is Core.Dashboard.DeviceKind.Cpu && selected.FrequencyMhz.HasValue
+                ? CpuReadingSource.HardwareSensor : CpuReadingSource.Unknown,
+            PowerSource = kind.Value is Core.Dashboard.DeviceKind.Cpu && selected.PowerWatts.HasValue
+                ? CpuReadingSource.HardwareSensor : CpuReadingSource.Unknown,
+            VoltageV = selected.VoltageV
+        };
     }
 
     /// <summary>The library knows which Plug and Play device each GPU is; that pairs it with Windows' adapter.</summary>

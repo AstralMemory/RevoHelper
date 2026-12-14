@@ -250,17 +250,40 @@ public sealed class GcuMqttRecoveryTests
         public bool FailFirstSubscription;
         public bool StallPublish;
         public bool RejectConnections;
+        public string? FailSubscriptionTo;
+        public string? RefuseSubscriptionTo;
+        public bool FailNextPublish;
         public int Connects;
         public int Disconnects;
         public int Publishes;
         public string? LastClientId;
         public List<MqttClientOptions> ConnectionOptions = [];
+        // Publishes can come from a background task, so both lists are read and written under their own lock.
         public List<string> Payloads = [];
+        public List<string> SubscribedTopics = [];
+        public List<string> SubscriptionAttempts = [];
 
-        public Task EmitFanStatusAsync(string payload) => messageReceived?.Invoke(
+        public Task EmitFanStatusAsync(string payload) => EmitAsync("Fan/Status", payload);
+
+        public Task EmitAsync(string topic, string payload, bool retain = false) => messageReceived?.Invoke(
             new MqttApplicationMessageReceivedEventArgs("test", new MqttApplicationMessageBuilder()
-                .WithTopic("Fan/Status").WithPayload(payload).Build(), new MqttPublishPacket(),
+                .WithTopic(topic).WithPayload(payload).WithRetainFlag(retain).Build(), new MqttPublishPacket(),
                 (_, _) => Task.CompletedTask)) ?? Task.CompletedTask;
+
+        public int Count(string payload)
+        {
+            lock (Payloads) return Payloads.Count(sent => sent == payload);
+        }
+
+        public bool IsSubscribedTo(string topic)
+        {
+            lock (SubscribedTopics) return SubscribedTopics.Contains(topic);
+        }
+
+        public int AttemptsToSubscribeTo(string topic)
+        {
+            lock (SubscriptionAttempts) return SubscriptionAttempts.Count(attempt => attempt == topic);
+        }
 
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
@@ -284,11 +307,26 @@ public sealed class GcuMqttRecoveryTests
                     break;
                 case "SubscribeAsync":
                     if (FailFirstSubscription) { FailFirstSubscription = false; throw new IOException("Subscribe failed"); }
+                    var filters = ((MqttClientSubscribeOptions)args![0]!).TopicFilters;
+                    var topics = filters.Select(filter => filter.Topic).ToList();
+                    lock (SubscriptionAttempts) SubscriptionAttempts.AddRange(topics);
+                    if (FailSubscriptionTo is { } failed && topics.Contains(failed))
+                        throw new IOException("Subscription failed for test.");
+                    if (RefuseSubscriptionTo is { } refused && topics.Contains(refused))
+                    {
+                        // An explicit SUBACK refusal: the connection stays, the topic is not subscribed.
+                        var items = filters.Select(filter => new MqttClientSubscribeResultItem(filter,
+                            filter.Topic == refused ? MqttClientSubscribeResultCode.UnspecifiedError : MqttClientSubscribeResultCode.GrantedQoS0)).ToList();
+                        lock (SubscribedTopics) SubscribedTopics.AddRange(topics.Where(topic => topic != refused));
+                        return Task.FromResult(new MqttClientSubscribeResult(0, items, string.Empty, []));
+                    }
+                    lock (SubscribedTopics) SubscribedTopics.AddRange(topics);
                     break;
                 case "DisconnectAsync": Connected = false; Disconnects++; break;
                 case "PublishAsync":
-                    Publishes++;
-                    Payloads.Add(((MqttApplicationMessage)args![0]!).ConvertPayloadToString());
+                    Interlocked.Increment(ref Publishes);
+                    lock (Payloads) Payloads.Add(((MqttApplicationMessage)args![0]!).ConvertPayloadToString());
+                    if (FailNextPublish) { FailNextPublish = false; throw new IOException("Publish failed for test."); }
                     if (StallPublish)
                     {
                         var resultType = method.ReturnType.GenericTypeArguments[0];

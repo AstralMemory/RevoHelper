@@ -5,6 +5,8 @@ namespace RevoHelper.Hardware.Windows.OemControl;
 
 public sealed class GcuQuickControlsController : IQuickControlsController
 {
+    private readonly Action<string, string>? diagnostic;
+    private readonly Func<string, CancellationToken, Task<bool?>> readLink;
     private readonly IGcuQuickControlsChannel channel;
     private readonly Func<TimeSpan, CancellationToken, Task> verificationDelay;
     private readonly SemaphoreSlim liquidCoolingOperationLock = new(1, 1);
@@ -16,8 +18,11 @@ public sealed class GcuQuickControlsController : IQuickControlsController
 
     public GcuQuickControlsController(
         IGcuQuickControlsChannel channel,
-        Func<TimeSpan, CancellationToken, Task>? verificationDelay = null)
+        Func<TimeSpan, CancellationToken, Task>? verificationDelay = null,
+        Func<string, CancellationToken, Task<bool?>>? readLink = null, Action<string, string>? diagnostic = null)
     {
+        this.diagnostic = diagnostic;
+        this.readLink = readLink ?? new Discovery.WindowsBluetoothLink().ReadAsync;
         this.channel = channel;
         this.verificationDelay = verificationDelay ?? Task.Delay;
     }
@@ -25,7 +30,38 @@ public sealed class GcuQuickControlsController : IQuickControlsController
     public async ValueTask<ShortcutState?> ReadShortcutsAsync(CancellationToken cancellationToken) =>
         GcuQuickControlsStatusParser.ParseShortcuts(await channel.ReadSettingStatusAsync(cancellationToken).ConfigureAwait(false));
 
-    public async ValueTask<SystemToggleState?> ReadSystemTogglesAsync(CancellationToken cancellationToken)
+    public async ValueTask<SystemToggleState?> ReadSystemTogglesAsync(CancellationToken cancellationToken) =>
+        (await ReadSystemToggleAnswerAsync(cancellationToken).ConfigureAwait(false))?.State;
+
+    // Both answers merged, as shown, and the touchpad as Settings/DeviceSwitchItemStatus alone gives it: the
+    // touchpad is switched only from that answer, since Setting/Status has not been shown to speak for it.
+    private sealed record SystemToggleAnswer(SystemToggleState? State, bool? DeviceTouchpad)
+    {
+        public bool? For(SystemToggleControl control) =>
+            control == SystemToggleControl.Touchpad ? DeviceTouchpad : ReadSystemToggle(State, control);
+    }
+
+    // What a switch is checked against before and after its command. The touchpad reads its own answer alone and
+    // is compared as soon as that comes: waiting for the unrelated Setting/Status as well would give the touchpad
+    // time to change after it was read.
+    private ValueTask<SystemToggleAnswer?> ReadAnswerForAsync(SystemToggleControl control, CancellationToken cancellationToken) =>
+        control == SystemToggleControl.Touchpad
+            ? ReadTouchpadAnswerAsync(cancellationToken)
+            : ReadSystemToggleAnswerAsync(cancellationToken);
+
+    private async ValueTask<SystemToggleAnswer?> ReadTouchpadAnswerAsync(CancellationToken cancellationToken)
+    {
+        var device = await ReadIndependentChannelAsync("设备开关状态",
+            () => channel.ReadDeviceSwitchStatusAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
+        var state = device.Failure is null ? GcuQuickControlsStatusParser.ParseSystemToggles(device.Value ?? "{}") : null;
+        var warnings = ReadWarnings(device.Failure);
+        return new(state is null && warnings.Length == 0
+                ? null
+                : (state ?? new(null, null, null, null, null)) with { ReadWarnings = warnings },
+            state?.TouchpadEnabled);
+    }
+
+    private async ValueTask<SystemToggleAnswer?> ReadSystemToggleAnswerAsync(CancellationToken cancellationToken)
     {
         var device = await ReadIndependentChannelAsync("设备开关状态",
             () => channel.ReadDeviceSwitchStatusAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -35,11 +71,13 @@ public sealed class GcuQuickControlsController : IQuickControlsController
         if (device.Failure is not null && setting.Failure is not null)
             throw new InvalidOperationException(string.Join("；", warnings));
 
+        var deviceState = GcuQuickControlsStatusParser.ParseSystemToggles(device.Value ?? "{}");
         var state = GcuQuickControlsStatusParser.MergeSystemToggles(
-            GcuQuickControlsStatusParser.ParseSystemToggles(device.Value ?? "{}"),
-            GcuQuickControlsStatusParser.ParseSystemToggles(setting.Value ?? "{}"));
-        if (state is null && warnings.Length == 0) return null;
-        return (state ?? new(null, null, null, null, null)) with { ReadWarnings = warnings };
+            deviceState, GcuQuickControlsStatusParser.ParseSystemToggles(setting.Value ?? "{}"));
+        return new(state is null && warnings.Length == 0
+                ? null
+                : (state ?? new(null, null, null, null, null)) with { ReadWarnings = warnings },
+            deviceState?.TouchpadEnabled);
     }
 
     public async ValueTask<PowerSettingsState?> ReadPowerSettingsAsync(CancellationToken cancellationToken)
@@ -118,11 +156,32 @@ public sealed class GcuQuickControlsController : IQuickControlsController
                 !string.IsNullOrWhiteSpace(state?.SelectedDeviceId),
             cancellationToken);
 
+    // The official console and the hotkeys change these switches too, so the state this app last showed can be
+    // stale. Each write first reads the switch afresh and sends nothing when it is already where the user wants
+    // it: should the service flip the switch on any command, a second command would turn it straight back.
     public async ValueTask<ControlResult> SetShortcutAsync(ShortcutControl control, bool enabled, CancellationToken cancellationToken)
     {
+        var beforePayload = await ReadBeforeWriteAsync<string>(
+            async () => await channel.ReadSettingStatusAsync(cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false);
+        var before = beforePayload is null ? null : GcuQuickControlsStatusParser.ParseShortcut(beforePayload, control);
+        if (before == enabled)
+        {
+            diagnostic?.Invoke("quick-toggle", $"{control} target={OnOff(enabled)} already; nothing sent");
+            return new(true, $"{ShortcutLabel(control)}当前已{(enabled ? "启用" : "禁用")}，已同步显示。");
+        }
+
         await channel.WriteSettingAsync(GcuQuickControlsCommand.Shortcut(control, enabled), cancellationToken).ConfigureAwait(false);
-        var payload = await channel.ReadSettingStatusAsync(cancellationToken).ConfigureAwait(false);
-        var actual = GcuQuickControlsStatusParser.ParseShortcut(payload, control);
+        // Setting/Status is shared, so the first packet may carry other settings only: read until it names this key.
+        bool? actual = null;
+        for (var attempt = 0; attempt < 5; attempt++)
+        {
+            var payload = await channel.ReadSettingStatusAsync(cancellationToken).ConfigureAwait(false);
+            actual = GcuQuickControlsStatusParser.ParseShortcut(payload, control) ?? actual;
+            if (actual == enabled) break;
+            if (attempt < 4) await verificationDelay(TimeSpan.FromMilliseconds(180), cancellationToken).ConfigureAwait(false);
+        }
+        diagnostic?.Invoke("quick-toggle", $"{control} target={OnOff(enabled)} before={OnOff(before)} after={OnOff(actual)}");
         return actual == enabled
             ? new(true, $"{ShortcutLabel(control)}已{(enabled ? "启用" : "禁用")}并回读确认。")
             : ControlResult.Rejected($"{ShortcutLabel(control)}写入后未得到目标状态回读。");
@@ -131,15 +190,40 @@ public sealed class GcuQuickControlsController : IQuickControlsController
     public async ValueTask<ControlResult> SetSystemToggleAsync(
         SystemToggleControl control, bool enabled, CancellationToken cancellationToken)
     {
+        var beforeAnswer = await ReadBeforeWriteAsync(
+            () => ReadAnswerForAsync(control, cancellationToken), cancellationToken).ConfigureAwait(false);
+        var beforeState = beforeAnswer?.State;
+        var before = beforeAnswer?.For(control);
+        if (before == enabled)
+        {
+            diagnostic?.Invoke("quick-toggle", $"{control} target={OnOff(enabled)} already; nothing sent");
+            return WithReadWarnings(
+                new(true, $"{SystemToggleLabel(control)}当前已{(enabled ? "开启" : "关闭")}，已同步显示。"),
+                beforeState?.ReadWarnings);
+        }
+        // The service's touchpad code is protected, so whether it looks at the state before it acts is unknown,
+        // and a command sent blind could flip the touchpad the wrong way. Like the official console, the
+        // touchpad is switched only from a state read just now.
+        if (control == SystemToggleControl.Touchpad && before is null)
+        {
+            diagnostic?.Invoke("quick-toggle", $"{control} target={OnOff(enabled)} before=unknown; nothing sent");
+            return WithReadWarnings(
+                ControlResult.Rejected("未能读取触摸板当前状态，未发送命令，以免把开关切反。请稍后重试。"),
+                beforeState?.ReadWarnings);
+        }
+
         await channel.WriteSettingAsync(GcuQuickControlsCommand.SystemToggle(control, enabled), cancellationToken).ConfigureAwait(false);
         var slowRadioTransition = control == SystemToggleControl.Bluetooth;
-        var state = await WaitForSystemTogglesAsync(
-                candidate => ReadSystemToggle(candidate, control) == enabled,
+        var answer = await WaitForSystemTogglesAsync(
+                control,
+                candidate => candidate?.For(control) == enabled,
                 slowRadioTransition ? 15 : 5,
                 slowRadioTransition ? TimeSpan.FromMilliseconds(400) : TimeSpan.FromMilliseconds(180),
                 cancellationToken)
             .ConfigureAwait(false);
-        var actual = ReadSystemToggle(state, control);
+        var state = answer?.State;
+        var actual = answer?.For(control);
+        diagnostic?.Invoke("quick-toggle", $"{control} target={OnOff(enabled)} before={OnOff(before)} after={OnOff(actual)}");
         return WithReadWarnings(actual == enabled
             ? new(true, $"{SystemToggleLabel(control)}已{(enabled ? "开启" : "关闭")}并回读确认。")
             : actual is null
@@ -644,10 +728,11 @@ public sealed class GcuQuickControlsController : IQuickControlsController
             if (baseline?.CanControl != true) return ControlResult.Rejected("当前水冷状态不允许重设，未发送命令。");
             await channel.WriteLiquidCoolingAsync(
                 GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Reset), cancellationToken).ConfigureAwait(false);
-            var state = await WaitForLiquidCoolingStateAsync(
-                candidate => candidate is not null && !candidate.Connected && string.IsNullOrWhiteSpace(candidate.SelectedDeviceId),
-                cancellationToken).ConfigureAwait(false);
-            return state is not null && !state.Connected && string.IsNullOrWhiteSpace(state.SelectedDeviceId)
+            // Only a reply that says the link is down confirms the reset; one without the connection fields does not.
+            static bool Cleared(LiquidCoolingState? candidate) => candidate is { HasConnectionReadback: true, Connected: false } &&
+                string.IsNullOrWhiteSpace(candidate.SelectedDeviceId);
+            var state = await WaitForLiquidCoolingStateAsync(Cleared, cancellationToken).ConfigureAwait(false);
+            return Cleared(state)
                 ? new(true, "水冷设备记录已清除并回读确认。")
                 : ControlResult.Rejected("重设命令发送后，设备记录尚未清除。");
         }
@@ -657,27 +742,137 @@ public sealed class GcuQuickControlsController : IQuickControlsController
         }
     }
 
+    public Task<bool?> ReadLiquidCoolingLinkAsync(string deviceId, CancellationToken cancellationToken) =>
+        readLink(deviceId, cancellationToken);
+
+    public async ValueTask<LiquidCoolingLinkResult> RecoverLiquidCoolingLinkAsync(string deviceId, bool manual, CancellationToken cancellationToken)
+    {
+        await liquidCoolingOperationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        bool writeStarted = false;
+        try
+        {
+            // A reply without the connection fields says nothing about the link. An automatic attempt never acts
+            // on it; a manual one may still send a plain Connect.
+            bool MayConnect(LiquidCoolingState? state) => IsSelectedCooler(state, deviceId) && !state!.IsPriming &&
+                (manual ? state.CanControl != false : state.CanControl == true && state.HasConnectionReadback);
+            static bool? Connection(LiquidCoolingState state) => state.HasConnectionReadback ? state.Connected : null;
+            static LiquidCoolingLinkResult NoCommand(LiquidCoolingState? state) => new(false,
+                state is { HasConnectionReadback: false } ? "水冷连接状态未确认，未发送连接命令。" : "水冷设备或控制状态已改变，未继续连接。",
+                NoCommandIssued: true);
+
+            var state = await ReadLiquidCoolingAsync(cancellationToken).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(deviceId) || !MayConnect(state)) return NoCommand(state);
+
+            var connection = Connection(state!);
+            var link = await readLink(deviceId, cancellationToken).ConfigureAwait(false);
+            if (connection == true && link == true)
+                return new(true, "Windows 与官方服务均报告水冷已连接。", true, NoCommandIssued: true) { ConfirmedState = state };
+            if (link is null && connection == true)
+                return new(false, "官方报告已连接，蓝牙链路未确认。", NoCommandIssued: true);
+
+            // A plain Connect is the first attempt, including when the OEM kept its old Connected flag.
+            bool stale = connection == true && link == false;
+            var current = await ReadLiquidCoolingAsync(cancellationToken).ConfigureAwait(false);
+            if (!MayConnect(current) || Connection(current!) != connection) return NoCommand(current);
+            writeStarted = true;
+            var (result, stayedDown) = await ConnectAndVerifyLinkAsync(deviceId, link == false, manual, cancellationToken).ConfigureAwait(false);
+            if (!stale || !stayedDown) return result;
+
+            // The two sources must still disagree immediately before recycling the OEM session.
+            state = await ReadLiquidCoolingAsync(cancellationToken).ConfigureAwait(false);
+            if (!MayConnect(state) || !state!.Connected) return result;
+            var beforeReset = await readLink(deviceId, cancellationToken).ConfigureAwait(false);
+            if (beforeReset != false) return beforeReset == true
+                ? new(true, "Windows 与官方服务均报告水冷已连接。", true) { ConfirmedState = state }
+                : new(false, "官方报告已连接，蓝牙链路未确认。");
+            // Disconnect names no device. After the last Windows read the GCU must still name this cooler as
+            // connected, so a cooler connected while Windows was read is never the one disconnected.
+            state = await ReadLiquidCoolingAsync(cancellationToken).ConfigureAwait(false);
+            if (!MayConnect(state) || !state!.Connected) return result;
+            cancellationToken.ThrowIfCancellationRequested();
+            diagnostic?.Invoke("water-link", "Windows still disconnected; reset stale OEM session");
+            await channel.WriteLiquidCoolingAsync(GcuQuickControlsCommand.LiquidCoolingAction(
+                LiquidCoolingDeviceAction.Disconnect), cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            state = await WaitForSelectedCoolerAsync(deviceId, false, manual, cancellationToken).ConfigureAwait(false);
+            if (!MayConnect(state) || !state!.HasConnectionReadback || state.Connected)
+                return new(false, "未确认原设备已断开或仍可控制，未继续连接。", false);
+
+            // This link was already down. A newer user stop must win even between the two commands.
+            var (retried, _) = await ConnectAndVerifyLinkAsync(deviceId, true, manual, cancellationToken).ConfigureAwait(false);
+            return retried;
+        }
+        catch (Exception error) when (!writeStarted && error is not OperationCanceledException)
+        {
+            diagnostic?.Invoke("water-link", $"preflight failed: {error.GetType().Name}");
+            return new(false, "水冷状态未确认。", NoCommandIssued: true);
+        }
+        finally { liquidCoolingOperationLock.Release(); }
+    }
+
+    private ValueTask<LiquidCoolingState?> WaitForSelectedCoolerAsync(string deviceId, bool connected, bool manual, CancellationToken token) =>
+        WaitForLiquidCoolingStateAsync(state =>
+        {
+            if (state is null) return false;
+            if (state.IsPriming || state.CanControl == false) return true;
+            if (string.IsNullOrWhiteSpace(state.SelectedDeviceId)) return false;
+            return !IsSelectedCooler(state, deviceId) || (!manual && state.CanControl != true) || (state.HasConnectionReadback && state.Connected == connected);
+        }, token);
+
+    private static bool IsSelectedCooler(LiquidCoolingState? state, string deviceId) =>
+        state is not null && string.Equals(state.SelectedDeviceId, deviceId, StringComparison.OrdinalIgnoreCase);
+
+    private async ValueTask<(LiquidCoolingLinkResult Result, bool StayedDown)> ConnectAndVerifyLinkAsync(
+        string deviceId, bool windowsWasDown, bool manual, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        diagnostic?.Invoke("water-link", "send connect");
+        await channel.WriteLiquidCoolingAsync(GcuQuickControlsCommand.LiquidCoolingAction(
+            LiquidCoolingDeviceAction.Connect), token).ConfigureAwait(false);
+        var state = await WaitForSelectedCoolerAsync(deviceId, true, manual, token).ConfigureAwait(false);
+        if (!IsSelectedCooler(state, deviceId) || !state!.Connected || state.IsPriming ||
+            (manual ? state.CanControl == false : state.CanControl != true))
+            return (new(false, "连接命令发送后未得到已连接状态。"), false);
+
+        bool stayedDown = windowsWasDown;
+        bool? link = null;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            if (attempt > 0) await verificationDelay(TimeSpan.FromMilliseconds(650), token).ConfigureAwait(false);
+            link = await readLink(deviceId, token).ConfigureAwait(false);
+            if (link == true) return (new(true, "Windows 与官方服务均报告水冷已连接。", true) { ConfirmedState = state }, false);
+            if (link is null && !windowsWasDown)
+                return (new(true, "官方报告已连接，蓝牙链路未确认。") { ConfirmedState = state }, false);
+            stayedDown &= link == false;
+        }
+        return (new(false, "已请求连接，Windows 尚未确认蓝牙链路。", link), stayedDown);
+    }
+
     private async ValueTask<ControlResult> SetLiquidCoolingConnectionAsync(bool connect, CancellationToken cancellationToken)
     {
         await liquidCoolingOperationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            // Refusals before the write say so: such a request changed nothing.
+            static ControlResult NotSent(string reason) => ControlResult.Rejected(reason) with { NoCommandIssued = true };
             var baseline = await ReadLiquidCoolingAsync(cancellationToken).ConfigureAwait(false);
-            if (baseline is null) return ControlResult.Rejected("GCU 未返回水冷状态，未发送连接命令。");
-            if (baseline.Connected == connect)
+            if (baseline is null) return NotSent("GCU 未返回水冷状态，未发送连接命令。");
+            // A reply without the connection fields is neither connected nor disconnected.
+            if (baseline.HasConnectionReadback && baseline.Connected == connect)
                 return new(true, connect ? "水冷设备已经连接。" : "水冷设备已经断开。");
-            if (baseline.IsPriming) return ControlResult.Rejected("水冷正在注水，未发送连接操作命令。");
+            if (baseline.IsPriming) return NotSent("水冷正在注水，未发送连接操作命令。");
             // An omitted LC_action is not an explicit denial. Manual connection still
             // requires a real GCU selection and confirmation from the same device.
-            if (baseline.CanControl == false) return ControlResult.Rejected("当前水冷状态不允许连接操作，未发送命令。");
+            if (baseline.CanControl == false) return NotSent("当前水冷状态不允许连接操作，未发送命令。");
             if (connect && string.IsNullOrWhiteSpace(baseline.SelectedDeviceId))
-                return ControlResult.Rejected("请先选择扫描到的水冷设备。");
+                return NotSent("请先选择扫描到的水冷设备。");
 
             await channel.WriteLiquidCoolingAsync(
                 GcuQuickControlsCommand.LiquidCoolingAction(connect
                     ? LiquidCoolingDeviceAction.Connect
                     : LiquidCoolingDeviceAction.Disconnect), cancellationToken).ConfigureAwait(false);
-            bool IsTarget(LiquidCoolingState? candidate) => candidate?.Connected == connect &&
+            bool IsTarget(LiquidCoolingState? candidate) => candidate is { HasConnectionReadback: true } &&
+                candidate.Connected == connect &&
                 (!connect || string.Equals(candidate.SelectedDeviceId, baseline.SelectedDeviceId, StringComparison.OrdinalIgnoreCase));
             var state = await WaitForLiquidCoolingStateAsync(IsTarget, cancellationToken).ConfigureAwait(false);
             return IsTarget(state)
@@ -689,6 +884,17 @@ public sealed class GcuQuickControlsController : IQuickControlsController
             liquidCoolingOperationLock.Release();
         }
     }
+
+    // A read that fails or leaves the switch out says nothing, and the write goes ahead as it always has.
+    private static async ValueTask<T?> ReadBeforeWriteAsync<T>(Func<ValueTask<T?>> read, CancellationToken cancellationToken)
+        where T : class
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try { return await read().ConfigureAwait(false); }
+        catch (Exception exception) when (exception is not OperationCanceledException) { return null; }
+    }
+
+    private static string OnOff(bool? value) => value switch { true => "on", false => "off", null => "unknown" };
 
     private static string ShortcutLabel(ShortcutControl control) => control switch
     {
@@ -878,17 +1084,22 @@ public sealed class GcuQuickControlsController : IQuickControlsController
         return latest;
     }
 
-    private async ValueTask<SystemToggleState?> WaitForSystemTogglesAsync(
-        Func<SystemToggleState?, bool> isTarget,
+    private async ValueTask<SystemToggleAnswer?> WaitForSystemTogglesAsync(
+        SystemToggleControl control,
+        Func<SystemToggleAnswer?, bool> isTarget,
         int maximumAttempts,
         TimeSpan delay,
         CancellationToken cancellationToken)
     {
-        SystemToggleState? latest = null;
+        SystemToggleAnswer? latest = null;
         for (var attempt = 0; attempt < maximumAttempts; attempt++)
         {
-            latest = await ReadSystemTogglesAsync(cancellationToken).ConfigureAwait(false);
-            if (isTarget(latest) || latest is null) return latest;
+            latest = await ReadAnswerForAsync(control, cancellationToken).ConfigureAwait(false);
+            if (isTarget(latest)) return latest;
+            // An answer with no switch in it says the status is not there, so the wait ends. The touchpad's own
+            // answer can come without its field for a moment: it is read again, up to the same count, and nothing
+            // is sent again.
+            if (latest?.State is null && control != SystemToggleControl.Touchpad) return latest;
             if (attempt + 1 < maximumAttempts) await verificationDelay(delay, cancellationToken).ConfigureAwait(false);
         }
         return latest;

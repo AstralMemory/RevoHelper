@@ -94,7 +94,7 @@ public static class DiagnosticReportFormatter
             Line($"{Kind(device.Kind)}：{Or(device.Model, device.Label)} · 占用 {device.Usage} · 温度 {device.Temperature} · " +
                  $"功耗 {device.Power} · 频率 {device.Frequency}{(string.IsNullOrWhiteSpace(device.Details) ? "" : " · " + device.Details)}");
 
-        Section("可能冲突的服务");
+        Section("Intel 平台服务");
         if (app.Services.Count == 0) Line("未检测或没有发现。");
         foreach (var service in app.Services) Line(service);
 

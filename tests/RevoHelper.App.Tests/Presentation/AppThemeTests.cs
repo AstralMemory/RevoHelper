@@ -73,6 +73,33 @@ public sealed class AppThemeTests
         });
     }
 
+    // The selected mode card was hard to spot in dark mode. Its edge must stand out against every pastel
+    // fill in both themes, and in dark mode its ring against the window; light mode shows no ring.
+    [Fact]
+    public void SelectedModeCard_StandsOutAgainstItsPastelFillAndTheDarkWindow()
+    {
+        RunOnSta(() =>
+        {
+            var resources = new ResourceDictionary();
+            var pastels = new[] { "#DDF8E8", "#DCEEFF", "#EEDCFF", "#FFF0D8" }
+                .Select(value => (Color)ColorConverter.ConvertFromString(value)).ToArray();
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            {
+                AppTheme.Apply(resources, theme);
+                var edge = ReadColor(resources, "ProfileSelectedBorderBrush");
+                Assert.All(pastels, pastel => Assert.True(Contrast(edge, pastel) >= 3));
+            }
+
+            AppTheme.Apply(resources, AppTheme.Light);
+            Assert.Equal(0, ReadColor(resources, "ProfileSelectedRingBrush").A);
+            AppTheme.Apply(resources, AppTheme.Dark);
+            var ring = ReadColor(resources, "ProfileSelectedRingBrush");
+            Assert.Equal(255, ring.A);
+            Assert.True(Contrast(ring, ReadColor(resources, "SurfaceBrush")) >= 3);
+            Assert.True(Contrast(ring, ReadColor(resources, "RaisedBrush")) >= 3);
+        });
+    }
+
     [Fact]
     public void NeutralAliases_PreserveExactLightColorsAndNeverIncludeColoredSurfaces()
     {

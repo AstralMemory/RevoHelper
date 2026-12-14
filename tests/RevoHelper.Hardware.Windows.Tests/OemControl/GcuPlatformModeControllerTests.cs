@@ -400,6 +400,91 @@ public sealed class GcuPlatformModeControllerTests
         Assert.Contains(entries, entry => entry.Contains("stage=mode-verify-late result=unconfirmed", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task SetPlatformModeAsync_AStrategyKeptFromBeforeTheWriteNeverConfirmsIt()
+    {
+        // After the switch every answer carries OperatingMode only. The Extreme=1 shown
+        // was kept from before the write, so it confirms nothing.
+        var channel = new FakeChannel(Status(0) with { Extreme = 1, Silent = 0 })
+        {
+            IgnoreStrategyWrite = true,
+            AnswerOnlyOperatingModeAfterWrite = true
+        };
+
+        var result = await new GcuPlatformModeController(channel, lateConvergenceWindow: TimeSpan.Zero)
+            .SetPlatformModeAsync(new(PlatformMode.TurboHigh), CancellationToken.None);
+
+        Assert.False(result.Succeeded, result.Reason);
+        Assert.Contains("子策略未确认", result.Reason, StringComparison.Ordinal);
+        Assert.NotEqual(PlatformMode.TurboHigh, result.ConfirmedPlatform?.Mode);
+    }
+
+    [Fact]
+    public async Task CaptureRestorePointAsync_AStrategyKeptFromBeforeIsNeverWrittenBack()
+    {
+        // The merged status still shows Extreme=1, but the answer names no strategy.
+        var channel = new FakeChannel(Status(2) with { Extreme = 1, Silent = 0 }) { AnswerWithoutStrategy = true };
+        var controller = new GcuPlatformModeController(channel, lateConvergenceWindow: TimeSpan.Zero);
+
+        var point = await controller.CaptureRestorePointAsync(CancellationToken.None);
+
+        Assert.NotNull(point);
+        // Compared as the strategy shown, but none is written back.
+        Assert.Equal(PlatformMode.TurboHigh, point.Selection.Mode);
+        Assert.False(point.RestoreStrategy);
+        await controller.RestorePlatformModeAsync(point, CancellationToken.None);
+        Assert.DoesNotContain("SET_CPU_CORE_OFFSET_EXTREME", channel.Writes);
+        Assert.DoesNotContain("SET_CPU_CORE_OFFSET_SILENT", channel.Writes);
+    }
+
+    [Fact]
+    public async Task CaptureRestorePointAsync_BothStrategiesOn_RestoresNeither()
+    {
+        var channel = new FakeChannel(Status(2) with { Extreme = 1, Silent = 1 });
+
+        var point = await new GcuPlatformModeController(channel, lateConvergenceWindow: TimeSpan.Zero)
+            .CaptureRestorePointAsync(CancellationToken.None);
+
+        Assert.NotNull(point);
+        Assert.False(point.RestoreStrategy);
+    }
+
+    [Fact]
+    public void Status_PrintsAndSerializesWithTheAnswerItCarries()
+    {
+        // An answer that was the status itself recursed when the record printed its properties.
+        var packet = GcuCpuPolicyStatusParser.Parse("{\"OperatingMode\":2,\"Extreme\":1,\"Silent\":0}")!;
+        var merged = packet with { Packet = packet };
+
+        Assert.Same(packet, packet.GetAnswer());
+        Assert.Same(packet, merged.GetAnswer());
+        Assert.Contains("OperatingMode = 2", packet.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Packet = ", merged.ToString(), StringComparison.Ordinal);
+        Assert.Contains("\"OperatingMode\":2", System.Text.Json.JsonSerializer.Serialize(merged), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SetPlatformModeAsync_ARollbackReportsWhereItWentLikeARestorePoint()
+    {
+        // The shown values keep Office slot 2 from an earlier packet, while each answer names the mode alone. The point
+        // taken before and the one the rollback reaches are built the same way, so they compare equal and the
+        // scheduler sends no second restore.
+        var channel = new FakeChannel(Status(0) with { OfficeProfileIndex = 2 })
+        {
+            IgnoreFirstWrite = true,
+            AccumulateModeOnlyReadback = true,
+            AnswerOnlyOperatingMode = true
+        };
+        var controller = new GcuPlatformModeController(channel, lateConvergenceWindow: TimeSpan.Zero);
+        var point = await controller.CaptureRestorePointAsync(CancellationToken.None);
+
+        var result = await controller.SetPlatformModeAsync(new(PlatformMode.Balanced), CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.NotNull(point);
+        Assert.Equal(point, result.RestoredTo);
+    }
+
     private static GcuCpuPolicyStatus Status(int mode) =>
         new(45, 45, 5, 210, 5, 210, mode, 0, 0, 0, 1, 0, mode == 2 ? 1 : 0);
 
@@ -414,6 +499,12 @@ public sealed class GcuPlatformModeControllerTests
         public bool AccumulateModeOnlyReadback { get; init; }
         public bool FailInitialStatusRead { get; init; }
         public bool IgnoreStrategyWrite { get; init; }
+        // Like the status source: the shown values stay merged, but each answer after a write carries OperatingMode only.
+        public bool AnswerOnlyOperatingModeAfterWrite { get; init; }
+        // Every answer leaves out Extreme and Silent, which the shown values still keep.
+        public bool AnswerWithoutStrategy { get; init; }
+        // Every answer carries OperatingMode only, before any write too.
+        public bool AnswerOnlyOperatingMode { get; init; }
         public int ApplyFirstWriteAfterReads { get; init; }
         public int ReadCount { get; private set; }
         private PlatformModeSelection? delayedWrite;
@@ -427,6 +518,13 @@ public sealed class GcuPlatformModeControllerTests
                 delayedWrite = null;
                 Status = Status with { OperatingMode = delayed.Mode == PlatformMode.Office ? 0 : 1 };
             }
+            if (AnswerWithoutStrategy)
+                return ValueTask.FromResult(Status with { Packet = Status with { Extreme = null, Silent = null } });
+            if (AnswerOnlyOperatingMode || (AnswerOnlyOperatingModeAfterWrite && Writes.Count > 0))
+                return ValueTask.FromResult(Status with
+                {
+                    Packet = GcuCpuPolicyStatusParser.Parse($"{{\"OperatingMode\":{Status.OperatingMode}}}")
+                });
             return FailInitialStatusRead
                 ? ValueTask.FromException<GcuCpuPolicyStatus>(new InvalidOperationException("channel unavailable"))
                 : ValueTask.FromResult(Status);

@@ -31,7 +31,7 @@ public sealed class Snapshot4CopyTests
             (string?)element.Attribute(Xaml + "Key") == "ProfileRadioStyle");
         Assert.Contains(profileStyle.Elements(), element =>
             (string?)element.Attribute("Property") == "FontSize" &&
-            (string?)element.Attribute("Value") == "{presentation:UiFont 13.5}");
+            (string?)element.Attribute("Value") == "{StaticResource TypeTitle}");
         Assert.Equal("双策略高性能档", LocalizedUiCopy.Chinese.TurboDescription);
     }
 

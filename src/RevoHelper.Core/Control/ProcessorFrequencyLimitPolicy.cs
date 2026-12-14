@@ -63,6 +63,14 @@ public interface IProcessorFrequencyLimitController
     // Ordinary profile synchronization and automatic recovery never call this.
     ValueTask<ControlResult> PrepareForExplicitDisableAsync(CancellationToken cancellationToken) =>
         ValueTask.FromResult(new ControlResult(true, "频率限制可以关闭。"));
+
+    /// <summary>
+    /// For a profile that sets no cap of its own. Only what this app still holds is undone: a value it wrote
+    /// that is still in place goes back to the value from before, as the recovery record says. A value someone
+    /// else set since is left as it is, and without a record nothing is written at all.
+    /// </summary>
+    ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken cancellationToken) =>
+        ValueTask.FromResult(new ControlResult(true, "没有本程序设置的频率上限。"));
 }
 
 public sealed record ProcessorFrequencyLimitLease(

@@ -28,7 +28,12 @@ public static class LibreSensorSelector
             hasHybridClockLabels ? null : MaximumCoreClock(all),
             performanceClock,
             efficiencyClock,
-            MaximumCoreUsagePercent: MaximumCoreLoad(all));
+            MaximumCoreUsagePercent: MaximumCoreLoad(all),
+            // Intel reports the voltage its cores request (VID); AMD, its regulator's telemetry (SVI2) or the
+            // SMU table's VDDCR. AMD's "Core #n VID" requests are left out on purpose.
+            VoltageV: FindFirstExact(all, SensorValueKind.Voltage, "CPU Core", "Core (SVI2 TFN)", "VDDCR")
+                // Otherwise the highest per-core VID, under whatever numbering.
+                ?? Maximum(all, SensorValueKind.Voltage, IsCoreVoltageName));
     }
 
     public static SelectedTelemetry SelectGpu(IEnumerable<SensorDescriptor> sensors)
@@ -46,7 +51,8 @@ public static class LibreSensorSelector
                 ?? Maximum(all, SensorValueKind.Power, _ => true),
             FindExact(all, SensorValueKind.Clock, "GPU Core")
                 ?? Maximum(all, SensorValueKind.Clock, name => name.Contains("Core", StringComparison.OrdinalIgnoreCase)),
-            DedicatedMemoryMegabytes: FindExact(all, SensorValueKind.Memory, "GPU Memory Total"));
+            DedicatedMemoryMegabytes: FindExact(all, SensorValueKind.Memory, "GPU Memory Total"),
+            VoltageV: FindFirstExact(all, SensorValueKind.Voltage, "GPU Core Voltage", "GPU Core"));
     }
 
     /// <summary>Physical limits for one reading; anything outside them is a sensor that is not really there.</summary>
@@ -58,6 +64,8 @@ public static class LibreSensorSelector
             SensorValueKind.Power => number is > 0 and < 2000,
             SensorValueKind.Clock => number is > 0 and < 20000,
             SensorValueKind.Memory => number > 0,
+            // A parked core or a missing rail reads 0 V; nothing in a laptop runs above 2.5 V.
+            SensorValueKind.Voltage => number is > 0.2 and < 2.5,
             _ => false
         };
 
@@ -166,6 +174,12 @@ public static class LibreSensorSelector
 
         return maximum;
     }
+
+    private static bool IsCoreVoltageName(string name) =>
+        System.Text.RegularExpressions.Regex.IsMatch(name,
+            @"^(?:CPU Core|Core|P-Core|E-Core) #\d+$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase |
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static bool IsCoreLoadName(string name) =>
         System.Text.RegularExpressions.Regex.IsMatch(name,

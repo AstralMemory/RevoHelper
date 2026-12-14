@@ -39,8 +39,14 @@ public static class WindowsGpuDiagnosticSystemReader
     }
 
     /// <summary>Windows' own view of mains power; null when Windows does not know.</summary>
-    public static bool? ReadPowerOnline() =>
-        GetSystemPowerStatus(out var status) && status.ACLineStatus is 0 or 1 ? status.ACLineStatus == 1 : null;
+    public static bool? ReadPowerOnline() => ReadPowerStatus().Online;
+
+    public static (bool? Online, int? Battery) ReadPowerStatus()
+    {
+        if (!GetSystemPowerStatus(out var status)) return (null, null);
+        return (status.ACLineStatus is 0 or 1 ? status.ACLineStatus == 1 : null,
+            status.BatteryFlag != 128 && status.BatteryLifePercent <= 100 ? status.BatteryLifePercent : null);
+    }
 
     // EmbeddedControllerMajorVersion / MinorVersion are 255 when the firmware does not report them.
     private static string EmbeddedControllerVersion(IReadOnlyDictionary<string, object?> bios)

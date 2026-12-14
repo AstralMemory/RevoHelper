@@ -84,7 +84,9 @@ public sealed class ReleasePresentationTests
     {
         var window = LoadWindow();
         var performance = Named(window, "PerformanceDrawerContent");
-        Assert.Single(performance.Descendants(), e => (string?)e.Attribute("Text") == "调整后自动应用");
+        // One hint for the whole drawer; it names the AMD curve only when that card is shown.
+        Assert.Single(performance.Descendants(), e => (string?)e.Attribute("Text") == "{Binding PerformanceApplyHintText}");
+        Assert.DoesNotContain(performance.Descendants(), e => (string?)e.Attribute("Text") == "调整后自动应用");
         Assert.DoesNotContain(performance.Descendants(), e => ((string?)e.Attribute("Text") ?? "").Contains("连续拖动", StringComparison.Ordinal));
         var sleep = Named(window, "LightingSleepTimerSelector");
         Assert.Contains("秒值", (string?)sleep.Attribute("ToolTip"), StringComparison.Ordinal);
@@ -119,8 +121,8 @@ public sealed class ReleasePresentationTests
         Assert.Equal("{Binding AppVersionText}", (string?)Named(window, "HomeVersionFooter").Attribute("Text"));
         Assert.Equal("Collapsed", (string?)Named(window, "HomeVersionFooter").Attribute("Visibility"));
         var source = File.ReadAllText(Locate("src", "RevoHelper.App", "Presentation", "MainWindowViewModel.cs"));
-        Assert.Contains("public string ReleaseVersionText => \"V1.0.9\";", source, StringComparison.Ordinal);
-        Assert.Contains("public string ReleaseBadgeText => \"V1.0.9\";", source, StringComparison.Ordinal);
+        Assert.Contains("public string ReleaseVersionText => \"V1.1.0\";", source, StringComparison.Ordinal);
+        Assert.Contains("public string ReleaseBadgeText => ReleaseVersionText.Replace(", source, StringComparison.Ordinal);
         Assert.Contains("public string AppVersionText => $\"RevoHelper {ReleaseVersionText} · {UiCopy.OpenSourceAndFree}\";", source, StringComparison.Ordinal);
         foreach (var old in new[] { "BETA · V1", "Beta v1 ·", "Beta v0.0.1", "界面预览 v23" })
         {
@@ -137,7 +139,7 @@ public sealed class ReleasePresentationTests
         Assert.Equal("72", (string?)badge.Attribute("MinWidth"));
         Assert.Equal("22", (string?)badge.Attribute("Height"));
         Assert.Equal("8,2", (string?)badge.Attribute("Padding"));
-        Assert.Equal("{presentation:UiFont 10}", (string?)Named(window, "ReleaseStatusText").Attribute("FontSize"));
+        Assert.Equal("{StaticResource TypeBody}", (string?)Named(window, "ReleaseStatusText").Attribute("FontSize"));
         Assert.Equal("{Binding ReleaseBadgeText}", (string?)Named(window, "ReleaseStatusText").Attribute("Text"));
     }
 
@@ -150,7 +152,7 @@ public sealed class ReleasePresentationTests
         Assert.Same(sensorStatus.Parent, notice.Parent);
         var siblings = notice.Parent!.Elements().ToList();
         Assert.True(siblings.IndexOf(notice) < siblings.IndexOf(sensorStatus));
-        Assert.Equal("可能有1-2秒的切换延迟", (string?)notice.Attribute("Text"));
+        Assert.Equal("切换可能需要几秒，请稍候", (string?)notice.Attribute("Text"));
         Assert.Equal("#D9363E", (string?)notice.Attribute("Foreground"));
         Assert.Equal("16", (string?)notice.Attribute("Height"));
         var style = notice.Elements().Single(e => e.Name.LocalName == "TextBlock.Style").Elements().Single();
@@ -159,8 +161,8 @@ public sealed class ReleasePresentationTests
         Assert.Equal("{Binding IsPlatformSwitchPending}", (string?)pending.Attribute("Binding"));
         Assert.Equal("True", (string?)pending.Attribute("Value"));
         Assert.Contains(pending.Elements(), e => (string?)e.Attribute("Property") == "Visibility" && (string?)e.Attribute("Value") == "Visible");
-        Assert.Equal("Profile switching may take 1–2 seconds.",
-            RevoHelper.App.Presentation.UiTextCatalog.Translate("可能有1-2秒的切换延迟", "en-US"));
+        Assert.Equal("Switching can take a few seconds.",
+            RevoHelper.App.Presentation.UiTextCatalog.Translate("切换可能需要几秒，请稍候", "en-US"));
     }
 
     [Fact]
@@ -174,22 +176,35 @@ public sealed class ReleasePresentationTests
     }
 
     [Fact]
-    public void ReleaseMetadata_UsesV109()
+    public void ReleaseMetadata_UsesV110()
     {
         var project = XDocument.Load(Locate("src", "RevoHelper.App", "RevoHelper.App.csproj"));
-        Assert.Equal("1.0.9", project.Descendants("Version").Single().Value);
-        Assert.Equal("1.0.9.0", project.Descendants("AssemblyVersion").Single().Value);
-        Assert.Equal("1.0.9.10", project.Descendants("FileVersion").Single().Value);
-        Assert.Equal("1.0.9+20261127", project.Descendants("InformationalVersion").Single().Value);
+        Assert.Equal("1.1.0", project.Descendants("Version").Single().Value);
+        Assert.Equal("1.1.0.0", project.Descendants("AssemblyVersion").Single().Value);
+        // Above every V1.1.0 snapshot (S15 was 1.1.0.15), so the startup task moves to the release.
+        Assert.Equal("1.1.0.20", project.Descendants("FileVersion").Single().Value);
+        Assert.Equal("1.1.0+20261214", project.Descendants("InformationalVersion").Single().Value);
         Assert.Empty(project.Descendants("Content"));
+    }
+
+    // S10 went out as file version 1.1.0.10 with a badge that still said S9: the label is typed by
+    // hand, so it must follow the project version that every export bumps. A release has no snapshot.
+    [Fact]
+    public void ReleaseLabel_FollowsTheProjectVersion()
+    {
+        var version = XDocument.Load(Locate("src", "RevoHelper.App", "RevoHelper.App.csproj")).Descendants("Version").Single().Value;
+        var beta = version.Split("-beta.");
+        var expected = beta.Length == 2 ? $"Beta V{beta[0]} Snapshot {beta[1]}" : $"V{version}";
+        var source = File.ReadAllText(Locate("src", "RevoHelper.App", "Presentation", "MainWindowViewModel.cs"));
+        Assert.Contains($"public string ReleaseVersionText => \"{expected}\";", source, StringComparison.Ordinal);
     }
 
     [Fact]
     public void SharedBuildMetadata_UsesTheSameReleaseForCurrentAssemblies()
     {
         var defaults = XDocument.Load(Locate("Directory.Build.props"));
-        Assert.Equal("1.0.9", defaults.Descendants("Version").Single().Value);
-        Assert.Equal("1.0.9+20261127", defaults.Descendants("InformationalVersion").Single().Value);
+        Assert.Equal("1.1.0", defaults.Descendants("Version").Single().Value);
+        Assert.Equal("1.1.0+20261214", defaults.Descendants("InformationalVersion").Single().Value);
         Assert.Equal("Astral Memory", defaults.Descendants("Authors").Single().Value);
     }
 

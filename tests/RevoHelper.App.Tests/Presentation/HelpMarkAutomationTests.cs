@@ -41,7 +41,7 @@ public sealed class HelpMarkAutomationTests
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
 
                 var marks = Marks(host).ToList();
-                Assert.Equal(10, marks.Count);
+                Assert.Equal(11, marks.Count);
                 foreach (var mark in marks)
                 {
                     var peer = UIElementAutomationPeer.CreatePeerForElement(mark);
@@ -81,6 +81,8 @@ public sealed class HelpMarkAutomationTests
                     T("负载升高会恢复原限制；Windows 频率响应可能延迟 5–10 秒。")), Help("DynamicPowerHelpIcon"));
                 Assert.Equal(T("只退出官方控制中心的窗口和托盘这一次；手动打开或重新登录后会恢复。后台服务和 OSD 热键保留，整机模式、风扇、灯光照常可用。"),
                     Help("OfficialConsoleExitHelpIcon"));
+                Assert.Equal(T("按步统一调整所有核心的电压-频率曲线。负值请求下调曲线，实际效果取决于固件。只在点“应用”时发送一次，不会自动重试；重启后本程序不会重新应用。请勿与 BIOS 或其他工具设置的曲线混用。"),
+                    Help("AmdCurveHelpIcon"));
                 Assert.Equal(T("长期退出"), UIElementAutomationPeer.CreatePeerForElement(
                     Assert.IsType<HelpMark>(window.FindName("LongTermOfficialConsoleExitHelpIcon"))).GetName());
             }

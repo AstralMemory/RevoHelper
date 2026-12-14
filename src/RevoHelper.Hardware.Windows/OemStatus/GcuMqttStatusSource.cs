@@ -53,10 +53,34 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
     private readonly StatusRequest fanResponseStatusRequest = new();
     private bool disposed;
 
+    // The official console and its tray select a mode on Fan/Control and need not ask for the status after it,
+    // so the service may announce nothing. The main session watches Fan/Control, and after a mode command
+    // asks for the status at these times until a fresh status shows the command's target. Its own commands
+    // count too: its own readback confirms them, which ends the round before the first read.
+    private static readonly TimeSpan[] DefaultModeCommandReadTimes =
+        [TimeSpan.FromMilliseconds(800), TimeSpan.FromMilliseconds(2500), TimeSpan.FromSeconds(6)];
+    private readonly bool watchesModeCommands;
+    private readonly IReadOnlyList<TimeSpan> modeCommandReadTimes;
+    private readonly object modeCommandSync = new();
+    private ModeCommandRound? modeCommandRound;
+    private bool modeCommandWatchRefused;
+
+    // A Fan/Status answer carries no request id, so whichever read waits takes the next one. While a foreground read
+    // (a mode switch's baseline or readback, a Custom or fan snapshot) is under way, background reads stand aside.
+    // Once a background read has asked, foreground reads that start meanwhile wait for its answer (at most a
+    // second) before they ask, so none of them takes that answer for the answer to its own request.
+    private static readonly TimeSpan BackgroundAnswerWait = TimeSpan.FromSeconds(1);
+    private readonly object statusReadSync = new();
+    private int foregroundStatusReads;
+    private TaskCompletionSource? backgroundStatusRead;
+
     public GcuMqttStatusSource(IMqttClient? mqttClient = null,
         TimeSpan? reconnectDelay = null, TimeSpan? operationTimeout = null,
-        GcuFrontendRole frontendRole = GcuFrontendRole.Main)
+        GcuFrontendRole frontendRole = GcuFrontendRole.Main,
+        IReadOnlyList<TimeSpan>? modeCommandReadTimes = null)
     {
+        watchesModeCommands = frontendRole == GcuFrontendRole.Main;
+        this.modeCommandReadTimes = modeCommandReadTimes ?? DefaultModeCommandReadTimes;
         (sessionClientId, sessionUserName, sessionPassword) = frontendRole switch
         {
             GcuFrontendRole.Main => (ClientId, UserName, Password),
@@ -109,7 +133,12 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
                             pendingCpuStatus = null;
                         }
 
-                        waiter?.TrySetResult(mergedStatus);
+                        // Shown values may be kept from earlier packets; the packet itself rides along as the evidence.
+                        waiter?.TrySetResult(mergedStatus with { Packet = cpuStatus });
+                        EndBackgroundStatusRead();
+                        // Only the fields of this status count, never ones the merge kept from before.
+                        if (ConfirmModeCommand(cpuStatus) is { } confirmed)
+                            await onUpdate(new OemModeCommandHintUpdate(confirmed, "confirmed")).ConfigureAwait(false);
                         var evidence = GcuRuntimeCapabilityMapper.Map(mergedStatus);
                         if (!SameEvidence(publishedRuntimeEvidence, evidence))
                         {
@@ -141,7 +170,8 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
                 else if (string.Equals(args.ApplicationMessage.Topic, "Settings/DeviceSwitchItemStatus", StringComparison.Ordinal))
                 {
                     CompletePending(deviceSwitchStatusRequest, payload);
-                    update = null;
+                    // The official console waits for this push after its own switch commands; the key drawer follows it too.
+                    update = OemStatusMessageRouter.Route(args.ApplicationMessage.Topic, payload);
                 }
                 else if (string.Equals(args.ApplicationMessage.Topic, "Keyboard/Status", StringComparison.Ordinal))
                 {
@@ -172,6 +202,11 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
                 {
                     CompletePending(fanTableStatusRequest, payload);
                     update = OemStatusMessageRouter.Route(args.ApplicationMessage.Topic, payload);
+                }
+                else if (string.Equals(args.ApplicationMessage.Topic, "Fan/Control", StringComparison.Ordinal))
+                {
+                    // A retained command is history, not a choice made now.
+                    update = args.ApplicationMessage.Retain ? null : ObserveModeCommand(payload, onUpdate);
                 }
                 else update = OemStatusMessageRouter.Route(args.ApplicationMessage.Topic, payload);
                 if (update is not null)
@@ -230,6 +265,7 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
                             .WithTopicFilter("BT_LC/Status", MqttQualityOfServiceLevel.AtMostOnce)
                             .Build(),
                         token), cancellationToken).ConfigureAwait(false);
+                    await WatchModeCommandsAsync(onUpdate, cancellationToken).ConfigureAwait(false);
 
                     // Request the live mode too: receiving a curve must not leave
                     // the homepage on a saved/default mode until its next edit.
@@ -251,6 +287,8 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
                 finally
                 {
                     reconnectPending = true;
+                    EndModeCommandRound();
+                    EndBackgroundStatusRead();
                     // Connect may succeed before Subscribe or initialization fails. Always close that
                     // session, including cancellation, before the next Connect attempt.
                     try { await DisconnectTransportAsync().ConfigureAwait(false); }
@@ -280,6 +318,8 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
         }
 
         disposed = true;
+        EndModeCommandRound();
+        EndBackgroundStatusRead();
         lock (cpuStatusSync)
         {
             pendingCpuStatus?.TrySetException(new ObjectDisposedException(nameof(GcuMqttStatusSource)));
@@ -324,6 +364,7 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
         try
         {
             EnsureControlSessionAvailable();
+            using var foreground = await EnterForegroundStatusReadAsync(cancellationToken).ConfigureAwait(false);
             var waiter = new TaskCompletionSource<GcuCpuPolicyStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
             lock (cpuStatusSync)
             {
@@ -519,9 +560,12 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
         await PublishFanControlAsync(payload, cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask<string> ReadCustomPerformanceStatusAsync(CancellationToken cancellationToken) =>
-        ReadStatusAsync(customPerformanceStatusRequest,
-            () => PublishFanControlAsync(GcuCpuPolicyCommand.GetStatus(), cancellationToken), cancellationToken);
+    public async ValueTask<string> ReadCustomPerformanceStatusAsync(CancellationToken cancellationToken)
+    {
+        using var foreground = await EnterForegroundStatusReadAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadStatusAsync(customPerformanceStatusRequest,
+            () => PublishFanControlAsync(GcuCpuPolicyCommand.GetStatus(), cancellationToken), cancellationToken).ConfigureAwait(false);
+    }
 
     public async ValueTask WriteCustomPerformanceAsync(string payload, CancellationToken cancellationToken)
     {
@@ -540,10 +584,14 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
 
     public async ValueTask<FanResponseSettings?> ReadFanResponseAsync(CancellationToken cancellationToken)
     {
-        var payload = await ReadStatusAsync(
-            fanResponseStatusRequest,
-            () => PublishFanControlAsync(GcuCpuPolicyCommand.GetStatus(), cancellationToken),
-            cancellationToken).ConfigureAwait(false);
+        string payload;
+        using (await EnterForegroundStatusReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            payload = await ReadStatusAsync(
+                fanResponseStatusRequest,
+                () => PublishFanControlAsync(GcuCpuPolicyCommand.GetStatus(), cancellationToken),
+                cancellationToken).ConfigureAwait(false);
+        }
         var response = GcuFanResponseStatusParser.Parse(payload);
         if (response is null) return null;
         var table = await ReadFanTableAsync(cancellationToken).ConfigureAwait(false);
@@ -583,6 +631,233 @@ public sealed class GcuMqttStatusSource : IOemStatusSource, IGcuCpuPolicyChannel
         EnsureControlSessionAvailable();
         await PublishFanControlAsync(GcuPlatformModeCommand.SelectTurboStrategy(mode), cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Watching Fan/Control is optional, so a broker that refuses or drops it cannot cost the session its other
+    /// topics. A broker that refuses the subscription will keep refusing it, which ends the watch for this run;
+    /// any other failure is logged and the next connection tries again.
+    /// </summary>
+    private async Task WatchModeCommandsAsync(Func<OemStatusUpdate, ValueTask> onUpdate, CancellationToken cancellationToken)
+    {
+        if (!watchesModeCommands || modeCommandWatchRefused) return;
+        string failure;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(operationTimeout);
+            var result = await client.SubscribeAsync(new MqttClientSubscribeOptionsBuilder()
+                    .WithTopicFilter("Fan/Control", MqttQualityOfServiceLevel.AtMostOnce)
+                    .Build(), timeout.Token)
+                .WaitAsync(timeout.Token).ConfigureAwait(false);
+            if (result?.Items?.FirstOrDefault(item => item.ResultCode > MqttClientSubscribeResultCode.GrantedQoS2)
+                is not { } refusal) return;
+            modeCommandWatchRefused = true;
+            failure = "refused " + refusal.ResultCode + " for this run";
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            failure = exception.GetType().Name + ", tried again on the next connection";
+        }
+        await onUpdate(new OemModeCommandHintUpdate("watch", "unavailable " + failure)).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A mode or Turbo strategy command on Fan/Control, from the official console, its tray or this app, opens a
+    /// round that replaces any earlier one. Only the receipt happens here; the reads run on their own.
+    /// </summary>
+    private OemStatusUpdate? ObserveModeCommand(string payload, Func<OemStatusUpdate, ValueTask> onUpdate)
+    {
+        if (!watchesModeCommands || GcuModeCommandHint.Parse(payload) is not { } hint) return null;
+        var round = new ModeCommandRound(hint);
+        ModeCommandRound? previous;
+        lock (modeCommandSync)
+        {
+            previous = modeCommandRound;
+            modeCommandRound = round;
+        }
+        previous?.Cancellation.Cancel();
+        _ = ReadUntilConfirmedAsync(round, onUpdate);
+        return new OemModeCommandHintUpdate(hint.Action, "seen");
+    }
+
+    /// <returns>The action of the open round this status shows took effect, which ends the round; else null.</returns>
+    private string? ConfirmModeCommand(GcuCpuPolicyStatus status)
+    {
+        ModeCommandRound? round;
+        lock (modeCommandSync)
+        {
+            round = modeCommandRound;
+            if (round is null || !round.Hint.IsConfirmedBy(status)) return null;
+            modeCommandRound = null;
+        }
+        round.Cancellation.Cancel();
+        return round.Hint.Action;
+    }
+
+    private void EndModeCommandRound()
+    {
+        ModeCommandRound? round;
+        lock (modeCommandSync)
+        {
+            round = modeCommandRound;
+            modeCommandRound = null;
+        }
+        round?.Cancellation.Cancel();
+    }
+
+    /// <summary>
+    /// Asks for the status at the read times after the command until a status confirms it. Each read is optional:
+    /// one is skipped while a foreground read is under way, whose answer is checked the same way, and a slow broker
+    /// ends the round instead of restarting the whole channel.
+    /// </summary>
+    private async Task ReadUntilConfirmedAsync(ModeCommandRound round, Func<OemStatusUpdate, ValueTask> onUpdate)
+    {
+        var token = round.Cancellation.Token;
+        var result = "unconfirmed";
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            foreach (var at in modeCommandReadTimes)
+            {
+                if (at > clock.Elapsed) await Task.Delay(at - clock.Elapsed, token).ConfigureAwait(false);
+                if (disposed || reconnectPending || !client.IsConnected) return;
+                await ReadStatusInBackgroundAsync(token).ConfigureAwait(false);
+            }
+            // The last answer gets as long as the first read waited for the mode.
+            if (modeCommandReadTimes.Count > 0) await Task.Delay(modeCommandReadTimes[0], token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return; // Confirmed, replaced by a newer command, disconnected or disposed.
+        }
+        catch (Exception exception)
+        {
+            result = "unconfirmed, read failed: " + exception.GetType().Name;
+        }
+
+        lock (modeCommandSync)
+        {
+            if (!ReferenceEquals(modeCommandRound, round)) return;
+            modeCommandRound = null;
+        }
+        try { await onUpdate(new OemModeCommandHintUpdate(round.Hint.Action, result)).ConfigureAwait(false); }
+        catch (Exception) { /* The log line is all this was. */ }
+    }
+
+    /// <summary>
+    /// One background status read. It stands aside while a foreground read is under way or an earlier background
+    /// read's answer is still due; either answer is checked the same way. Once it has asked, its answer window stays
+    /// held until the answer arrives, <see cref="BackgroundAnswerWait"/> runs out or the connection ends, whatever
+    /// happens to its round: a newer command ends the round's remaining reads, but this request is already with the
+    /// service, and a foreground read must not take its answer for its own.
+    /// </summary>
+    private async Task ReadStatusInBackgroundAsync(CancellationToken cancellationToken)
+    {
+        TaskCompletionSource answered;
+        lock (statusReadSync)
+        {
+            if (foregroundStatusReads > 0 || backgroundStatusRead is not null) return;
+            answered = backgroundStatusRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        try
+        {
+            await RequestStatusQuietlyAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // A send that failed or was cancelled may still have reached the service, so the window is held either way.
+            _ = EndBackgroundStatusReadWhenDueAsync(answered);
+        }
+        // The round waits for the answer too, but leaves at once when it ends; the window stays held without it.
+        await answered.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task EndBackgroundStatusReadWhenDueAsync(TaskCompletionSource answered)
+    {
+        var wait = operationTimeout < BackgroundAnswerWait ? operationTimeout : BackgroundAnswerWait;
+        try { await answered.Task.WaitAsync(wait).ConfigureAwait(false); }
+        catch (TimeoutException) { /* No answer in time: a late one is checked like any other status. */ }
+        lock (statusReadSync)
+        {
+            if (ReferenceEquals(backgroundStatusRead, answered)) backgroundStatusRead = null;
+        }
+        answered.TrySetResult();
+    }
+
+    /// <summary>
+    /// Ends the answer window of the background read that asked: the first CPU status after it is taken as its
+    /// answer, and a connection that closed carries none.
+    /// </summary>
+    private void EndBackgroundStatusRead()
+    {
+        TaskCompletionSource? answered;
+        lock (statusReadSync)
+        {
+            answered = backgroundStatusRead;
+            backgroundStatusRead = null;
+        }
+        answered?.TrySetResult();
+    }
+
+    /// <summary>
+    /// Marks a foreground Fan/Status read as under way until disposed, so no background read asks meanwhile, after
+    /// waiting for the answer to one that already asked.
+    /// </summary>
+    private async ValueTask<ForegroundStatusRead> EnterForegroundStatusReadAsync(CancellationToken cancellationToken)
+    {
+        Task? background;
+        lock (statusReadSync)
+        {
+            foregroundStatusReads++;
+            background = backgroundStatusRead?.Task;
+        }
+        var read = new ForegroundStatusRead(this);
+        if (background is null) return read;
+        try
+        {
+            // Always completed: by its answer, its time running out, or the connection ending.
+            await background.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return read;
+        }
+        catch
+        {
+            read.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class ForegroundStatusRead(GcuMqttStatusSource source) : IDisposable
+    {
+        private int ended;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref ended, 1) != 0) return;
+            lock (source.statusReadSync) source.foregroundStatusReads--;
+        }
+    }
+
+    private async Task RequestStatusQuietlyAsync(CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(operationTimeout);
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic("Fan/Control")
+            .WithPayload(GcuCpuPolicyCommand.GetStatus())
+            .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.ExactlyOnce)
+            .Build();
+        await client.PublishAsync(message, timeout.Token).WaitAsync(timeout.Token).ConfigureAwait(false);
+    }
+
+    private sealed class ModeCommandRound(GcuModeCommandHint hint)
+    {
+        public GcuModeCommandHint Hint { get; } = hint;
+        public CancellationTokenSource Cancellation { get; } = new();
     }
 
     public async ValueTask WriteCompanionModeAsync(

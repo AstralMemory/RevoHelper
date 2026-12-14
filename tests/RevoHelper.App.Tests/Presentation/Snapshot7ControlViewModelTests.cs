@@ -15,7 +15,7 @@ public sealed class Snapshot7ControlViewModelTests
     public async Task MainTurboCard_PolicyFailureKeepsActualModeAndRemovesOfficeCap()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400);
+        var frequency = new Frequency(3400) { HeldByThisApp = true };
         var boost = new Boost { RejectAggressive = true };
         var vm = await Create(platform, frequency, boost, OfficeCapSettings(), Enum.GetValues<PlatformMode>());
 
@@ -34,22 +34,24 @@ public sealed class Snapshot7ControlViewModelTests
     public async Task MainTurboCard_FrequencyOverwrittenRightAfterWriteIsReconciled()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400) { OverwriteNextWriteWith = 3400 };
+        var frequency = new Frequency(3400) { OverwriteNextWriteWith = 3400, HeldByThisApp = true };
         var vm = await Create(platform, frequency, new Boost(), OfficeCapSettings(), Enum.GetValues<PlatformMode>());
 
-        Assert.False(await vm.ApplyPlatformProfileAsync("turbo", default));
+        // Turbo sets no cap. Giving back Office's 3400 is overwritten once: nothing applied is rolled back for that,
+        // and the switch's own frequency check gives the cap back again and confirms it.
+        Assert.True(await vm.ApplyPlatformProfileAsync("turbo", default), vm.StatusMessage);
 
         Assert.Equal(PlatformMode.TurboQuiet, platform.Current.Mode);
         Assert.Equal(ProcessorFrequencyLimitPolicy.Uniform(0), frequency.Current);
         Assert.Empty(platform.StrategyWrites);
-        Assert.Contains("已保留", vm.StatusMessage);
+        Assert.Equal("检测到 OEM 延迟覆盖，已重新应用 Windows 频率策略并回读确认。", vm.StatusMessage);
     }
 
     [Fact]
     public async Task MainTurboCard_PolicyReadFailureStillRemovesOfficeCap()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400);
+        var frequency = new Frequency(3400) { HeldByThisApp = true };
         var boost = new Boost();
         var vm = await Create(platform, frequency, boost, OfficeCapSettings(), Enum.GetValues<PlatformMode>());
         boost.ThrowOnRead = true;
@@ -65,7 +67,7 @@ public sealed class Snapshot7ControlViewModelTests
     public async Task MainTurboCard_FrequencySyncFailureIsReportedSeparately()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400) { Reject = true };
+        var frequency = new Frequency(3400) { Reject = true, HeldByThisApp = true };
         var vm = await Create(platform, frequency, new Boost(), OfficeCapSettings(), Enum.GetValues<PlatformMode>());
 
         Assert.False(await vm.ApplyPlatformProfileAsync("turbo", default));
@@ -79,7 +81,7 @@ public sealed class Snapshot7ControlViewModelTests
     public async Task ModeOnly_RemovesCapThePreviousProfileApplied()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400);
+        var frequency = new Frequency(3400) { HeldByThisApp = true };
         var boost = new Boost();
         var vm = await Create(platform, frequency, boost, OfficeCapSettings(), PlatformMode.Office);
 
@@ -126,7 +128,7 @@ public sealed class Snapshot7ControlViewModelTests
     public async Task ModeOnly_FrequencyFailureDoesNotClaimSuccessOrHideConfirmedMode()
     {
         var platform = new Platform();
-        var frequency = new Frequency(3400) { Reject = true };
+        var frequency = new Frequency(3400) { Reject = true, HeldByThisApp = true };
         var vm = await Create(platform, frequency, new Boost(), OfficeCapSettings(), PlatformMode.Office);
 
         Assert.False(await vm.ApplyPlatformProfileAsync("turbo", default));
@@ -214,6 +216,10 @@ public sealed class Snapshot7ControlViewModelTests
     private sealed class Frequency(uint initial) : IProcessorFrequencyLimitController
     {
         public ProcessorFrequencyLimitPolicy Current { get; private set; } = ProcessorFrequencyLimitPolicy.Uniform(initial);
+        // What Windows held before this app wrote, as the recovery record keeps it; null when it holds nothing.
+        public ProcessorFrequencyLimitPolicy? Original { get; private set; }
+        // The starting value is the Office cap this app applied, over Windows' own "no limit".
+        public bool HeldByThisApp { init => Original = value ? ProcessorFrequencyLimitPolicy.Uniform(0) : null; }
         public uint? OverwriteNextWriteWith { get; set; }
         public bool Reject { get; init; }
         public int Writes { get; private set; }
@@ -222,9 +228,22 @@ public sealed class Snapshot7ControlViewModelTests
         {
             Writes++;
             if (Reject) return ValueTask.FromResult(ControlResult.Rejected("simulated frequency failure"));
+            Original ??= Current;
             Current = OverwriteNextWriteWith is { } forced ? ProcessorFrequencyLimitPolicy.Uniform(forced) : value;
             OverwriteNextWriteWith = null;
             return ValueTask.FromResult(new ControlResult(true, "ok"));
+        }
+        // Like the recovery: the record is kept until a readback shows the earlier value back.
+        public ValueTask<ControlResult> ReleaseOwnedAsync(CancellationToken token)
+        {
+            if (Reject) return ValueTask.FromResult(ControlResult.Rejected("simulated frequency failure"));
+            if (Original is not { } original) return ValueTask.FromResult(new ControlResult(true, "nothing held"));
+            Writes++;
+            Current = OverwriteNextWriteWith is { } forced ? ProcessorFrequencyLimitPolicy.Uniform(forced) : original;
+            OverwriteNextWriteWith = null;
+            if (Current != original) return ValueTask.FromResult(ControlResult.Rejected("恢复后回读不一致。"));
+            Original = null;
+            return ValueTask.FromResult(new ControlResult(true, "released"));
         }
     }
 }

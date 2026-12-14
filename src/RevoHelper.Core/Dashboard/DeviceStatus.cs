@@ -9,4 +9,12 @@ public sealed record DeviceStatus(
     string Temperature,
     string Power,
     string Frequency,
-    HardwareVendor Vendor = HardwareVendor.Unknown);
+    HardwareVendor Vendor = HardwareVendor.Unknown,
+    string Voltage = "")
+{
+    /// <summary>The frequency's first line: the only one, or the P cores.</summary>
+    public string FrequencyFirstLine => Frequency.IndexOf('\n') is var end and >= 0 ? Frequency[..end] : Frequency;
+
+    /// <summary>The second line, the E cores; empty when there is none.</summary>
+    public string FrequencySecondLine => Frequency.IndexOf('\n') is var end and >= 0 ? Frequency[(end + 1)..] : "";
+}

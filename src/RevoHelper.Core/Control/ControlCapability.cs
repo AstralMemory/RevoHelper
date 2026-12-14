@@ -19,5 +19,8 @@ public sealed record ControlResult(bool Succeeded, string Reason)
     // What readback could not confirm, with expected and actual values, for diagnostics.
     public string? UnconfirmedDetail { get; init; }
 
+    // Refused before anything was sent to the hardware: the request changed nothing.
+    public bool NoCommandIssued { get; init; }
+
     public static ControlResult Rejected(string reason) => new(false, reason);
 }

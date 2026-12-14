@@ -85,6 +85,10 @@ public sealed class UiLocalizationTests
     [InlineData("驱动生效上限 112.5 W，显卡最大 115 W。", "Driver limit in effect: 112.5 W; GPU maximum: 115 W.")]
     [InlineData("生成失败：读取超时", "Could not create the report: 读取超时")]
     [InlineData("已复制到剪贴板，可以粘贴到私信、评论或 Issue。", "Copied to the clipboard. Paste it into a message, a comment or an issue.")]
+    [InlineData("最近读数：功耗可用 · 温度可用（CPU 传感器）", "Latest readings: power available · temperature available (CPU sensor)")]
+    [InlineData("最近读数：功耗缺失 · 温度可用（官方服务）", "Latest readings: power unavailable · temperature available (OEM service)")]
+    [InlineData("最近读数：功耗可用 · 温度可用（系统温区）", "Latest readings: power available · temperature available (system thermal zone)")]
+    [InlineData("最近读数：功耗缺失 · 温度缺失", "Latest readings: power unavailable · temperature unavailable")]
     public void RuntimeStatusLines_HaveEnglishCopy(string chinese, string english)
     {
         Assert.Equal(english, UiTextCatalog.Translate(chinese, "en-US"));

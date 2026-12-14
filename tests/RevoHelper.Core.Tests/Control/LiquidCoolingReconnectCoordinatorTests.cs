@@ -114,6 +114,30 @@ public sealed class LiquidCoolingReconnectCoordinatorTests
         Assert.Single(f.Targets);
     }
 
+    // An action that cancelled it and changed nothing puts back what it held: the same device is still watched,
+    // and its next drop opens the reconnect window.
+    [Fact]
+    public async Task RestorePutsBackWhatACancelTookAway()
+    {
+        var f = new Fixture();
+        f.Coordinator.Observe(State(true));
+        var before = f.Coordinator.Capture();
+        f.Coordinator.Cancel();
+        f.Coordinator.Restore(before);
+        f.Coordinator.Observe(State(false));
+        f.Now += TimeSpan.FromSeconds(3); await f.Attempt();
+        Assert.Equal(["cooler-a"], f.Targets);
+
+        // A suppressed coordinator is put back suppressed.
+        var suppressed = new Fixture();
+        suppressed.Coordinator.Cancel();
+        var held = suppressed.Coordinator.Capture();
+        suppressed.Coordinator.Restore(held);
+        suppressed.Coordinator.Observe(State(true)); suppressed.Coordinator.Observe(State(false));
+        suppressed.Now += TimeSpan.FromSeconds(3); await suppressed.Attempt();
+        Assert.Empty(suppressed.Targets);
+    }
+
     [Fact]
     public async Task ConcurrentAttemptsAreSingleFlightAndManualCancelInvalidatesLateResult()
     {
@@ -138,6 +162,27 @@ public sealed class LiquidCoolingReconnectCoordinatorTests
             (_, _) => throw new InvalidOperationException("must not connect"), CancellationToken.None);
         Assert.False(result.Connected); Assert.Equal(deadline, f.Coordinator.Deadline);
         f.Now = Started.AddMinutes(10); await f.Attempt(); Assert.Null(f.Coordinator.Deadline);
+    }
+
+    // A reply without the connection fields says nothing about the link: after a confirmed connection it is no
+    // disconnect, and during a reconnect window it is no reason to send a command.
+    [Fact]
+    public async Task ReplyWithoutConnectionFieldsIsNeitherADisconnectNorAReasonToConnect()
+    {
+        var f = new Fixture();
+        var partial = State(false) with { ConnectionStatus = null, HasConnectionReadback = false };
+        f.Coordinator.Observe(State(true));
+        f.Coordinator.Observe(partial);
+        Assert.Null(f.Coordinator.Deadline);
+
+        f.Coordinator.Observe(State(false));
+        var deadline = f.Coordinator.Deadline;
+        f.Now += TimeSpan.FromSeconds(3);
+        f.Current = partial;
+        var result = await f.Attempt();
+        Assert.False(result.Attempted);
+        Assert.Empty(f.Targets);
+        Assert.Equal(deadline, f.Coordinator.Deadline);
     }
 
     internal static LiquidCoolingState State(bool connected, string? device = "cooler-a", bool priming = false) =>

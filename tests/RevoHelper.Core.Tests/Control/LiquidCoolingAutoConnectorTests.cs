@@ -4,12 +4,14 @@ namespace RevoHelper.Core.Tests.Control;
 
 public sealed class LiquidCoolingAutoConnectorTests
 {
-    [Fact]
-    public async Task TryConnect_AlreadyConnected_DoesNotWrite()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TryConnect_AlreadyConnected_DoesNotWrite(bool priming)
     {
         var connectCalls = 0;
         var connector = new LiquidCoolingAutoConnector(
-            _ => ValueTask.FromResult<LiquidCoolingState?>(State(connected: true, selectedDeviceId: "CoolingSystem (59:05)")),
+            _ => ValueTask.FromResult<LiquidCoolingState?>(State(connected: true, selectedDeviceId: "CoolingSystem (59:05)", isPriming: priming)),
             _ =>
             {
                 connectCalls++;
@@ -184,6 +186,35 @@ public sealed class LiquidCoolingAutoConnectorTests
 
         Assert.False(result.Succeeded);
         Assert.Contains("BT_LC 通道断开", result.Reason, StringComparison.Ordinal);
+    }
+
+    // A reply without the connection fields says nothing about the link: it is read again until the attempts run
+    // out, and nothing is sent on it.
+    [Fact]
+    public async Task TryConnect_ReplyWithoutConnectionFields_SendsNothing()
+    {
+        var readCalls = 0;
+        var connectCalls = 0;
+        var connector = new LiquidCoolingAutoConnector(
+            _ =>
+            {
+                readCalls++;
+                return ValueTask.FromResult<LiquidCoolingState?>(State(connected: false, selectedDeviceId: "CoolingSystem (59:05)")
+                    with { ConnectionStatus = null, HasConnectionReadback = false });
+            },
+            _ =>
+            {
+                connectCalls++;
+                return ValueTask.FromResult(new ControlResult(true, "unexpected"));
+            },
+            (_, _) => Task.CompletedTask,
+            maxReadAttempts: 3);
+
+        var result = await connector.TryConnectAsync(CancellationToken.None);
+
+        Assert.False(result.Succeeded);
+        Assert.Equal(3, readCalls);
+        Assert.Equal(0, connectCalls);
     }
 
     private static LiquidCoolingState State(

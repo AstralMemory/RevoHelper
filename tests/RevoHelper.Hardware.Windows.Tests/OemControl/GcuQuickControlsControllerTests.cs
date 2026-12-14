@@ -125,9 +125,11 @@ public sealed class GcuQuickControlsControllerTests
             DeviceSwitchStatus = "{\"WIFIEnable\":true}",
             SettingReadException = new TimeoutException("setting timeout")
         };
+        channel.DeviceSwitchStatuses.Enqueue("{\"WIFIEnable\":false}");
         var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
         var confirmed = await controller.SetSystemToggleAsync(SystemToggleControl.Wifi, true, default);
         Assert.True(confirmed.Succeeded);
+        Assert.Equal("{\"Action\":\"WIFI_ON\"}", channel.LastSettingCommand);
         Assert.Contains("setting timeout", confirmed.Reason, StringComparison.Ordinal);
         channel.DeviceSwitchStatus = "{}";
         Assert.False((await controller.SetSystemToggleAsync(SystemToggleControl.Wifi, true, default)).Succeeded);
@@ -137,8 +139,114 @@ public sealed class GcuQuickControlsControllerTests
     public async Task Shortcut_UnrelatedPartialPacketDoesNotConfirmMissingTarget()
     {
         var channel = new FakeChannel { SettingStatus = "{\"WinKey\":\"WINKEY_UNLOCK\"}" };
-        var result = await new GcuQuickControlsController(channel).SetShortcutAsync(ShortcutControl.FnKey, true, default);
+        var result = await new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask)
+            .SetShortcutAsync(ShortcutControl.FnKey, true, default);
         Assert.False(result.Succeeded);
+    }
+
+    // Setting/Status is shared: a packet with other settings only neither confirms nor refutes the key.
+    [Fact]
+    public async Task Shortcut_ReadsOnUntilAPacketNamesTheKey()
+    {
+        var channel = new FakeChannel { SettingStatus = "{\"FnKey\":\"FNKEY_LOCK\"}" };
+        channel.SettingStatuses.Enqueue("{\"FnKey\":\"FNKEY_UNLOCK\"}");
+        channel.SettingStatuses.Enqueue("{\"GPUMode\":1}");
+        channel.SettingStatuses.Enqueue("{\"FnKey\":\"FNKEY_LOCK\"}");
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+
+        var result = await controller.SetShortcutAsync(ShortcutControl.FnKey, false, default);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("{\"Action\":\"FNKEY_LOCK\"}", channel.LastSettingCommand);
+        Assert.Equal(3, channel.SettingReads);
+    }
+
+    [Fact]
+    public async Task Touchpad_WithNoStateReadJustNow_IsNotSwitchedBlind()
+    {
+        var channel = new FakeChannel { DeviceSwitchStatus = "{\"WIFIEnable\":true}" };
+        var log = new List<string>();
+        var controller = new GcuQuickControlsController(
+            channel, (_, _) => Task.CompletedTask, diagnostic: (area, line) => log.Add($"{area}: {line}"));
+
+        var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, default);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("未发送命令", result.Reason, StringComparison.Ordinal);
+        Assert.Null(channel.LastSettingCommand);
+        Assert.Equal(["quick-toggle: Touchpad target=on before=unknown; nothing sent"], log);
+    }
+
+    // S12 review (GPT): Setting/Status has not been shown to speak for the touchpad on its own, so a touchpad field
+    // there neither lets a write go out without a state read just now nor confirms one. The drawer still shows it.
+    [Fact]
+    public async Task Touchpad_IsSwitchedOnlyFromTheDeviceSwitchStatus()
+    {
+        var channel = new FakeChannel
+        {
+            DeviceSwitchStatus = "{\"WIFIEnable\":true}",
+            SettingStatus = "{\"TochpadEnable\":false}"
+        };
+        var log = new List<string>();
+        var controller = new GcuQuickControlsController(
+            channel, (_, _) => Task.CompletedTask, diagnostic: (area, line) => log.Add($"{area}: {line}"));
+
+        var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, default);
+
+        Assert.False(result.Succeeded);
+        Assert.Contains("未发送命令", result.Reason, StringComparison.Ordinal);
+        Assert.Null(channel.LastSettingCommand);
+        Assert.Equal(["quick-toggle: Touchpad target=on before=unknown; nothing sent"], log);
+        Assert.False((await controller.ReadSystemTogglesAsync(default))!.TouchpadEnabled);
+    }
+
+    // S13 review (GPT): the touchpad is compared as soon as its own answer comes, before and after the command,
+    // with no wait for the unrelated Setting/Status in between.
+    [Fact]
+    public async Task Touchpad_IsComparedAsSoonAsItsOwnAnswerComes()
+    {
+        var channel = new FakeChannel { DeviceSwitchStatus = "{\"TochpadEnable\":true}" };
+        channel.DeviceSwitchStatuses.Enqueue("{\"TochpadEnable\":false}");
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+
+        var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, default);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal("{\"Action\":\"TOUCHPAD_ON\"}", channel.LastSettingCommand);
+        Assert.Equal(0, channel.SettingReads);
+    }
+
+    // S13 narrow review (GPT): the first answer after the command may come without the touchpad in it. That is not
+    // the end of the wait: the next answer still confirms it, and the command is sent once.
+    [Fact]
+    public async Task TouchpadWrite_ReadsOnPastAnAnswerWithoutItsField()
+    {
+        var channel = new FakeChannel { DeviceSwitchStatus = "{\"TochpadEnable\":true}" };
+        channel.DeviceSwitchStatuses.Enqueue("{\"TochpadEnable\":false}");
+        channel.DeviceSwitchStatuses.Enqueue("{}");
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+
+        var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, default);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(1, channel.SettingWrites);
+        Assert.Equal("{\"Action\":\"TOUCHPAD_ON\"}", channel.LastSettingCommand);
+    }
+
+    [Fact]
+    public async Task TouchpadWrite_IsConfirmedOnlyByTheDeviceSwitchStatus()
+    {
+        var channel = new FakeChannel { SettingStatus = "{\"TochpadEnable\":true}" };
+        channel.DeviceSwitchStatuses.Enqueue("{\"TochpadEnable\":false}");
+        // After the write the device switch status leaves the touchpad out; Setting/Status says on.
+        channel.DeviceSwitchStatus = "{\"WIFIEnable\":true}";
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+
+        var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, default);
+
+        Assert.Equal("{\"Action\":\"TOUCHPAD_ON\"}", channel.LastSettingCommand);
+        Assert.False(result.Succeeded);
+        Assert.Contains("无法确认", result.Reason, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -255,13 +363,65 @@ public sealed class GcuQuickControlsControllerTests
         {
             SettingStatus = "{ \"WinKey\": \"WINKEY_UNLOCK\", \"FnKey\": \"FNKEY_UNLOCK\", \"OSD\": \"OSD_HIDDEN_OFF\" }"
         };
-        var controller = new GcuQuickControlsController(channel);
+        channel.SettingStatuses.Enqueue("{ \"WinKey\": \"WINKEY_LOCK\", \"FnKey\": \"FNKEY_UNLOCK\", \"OSD\": \"OSD_HIDDEN_OFF\" }");
+        var log = new List<string>();
+        var controller = new GcuQuickControlsController(channel, diagnostic: (area, line) => log.Add($"{area}: {line}"));
 
         var result = await controller.SetShortcutAsync(ShortcutControl.WinKey, true, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         Assert.Equal("{\"Action\":\"WINKEY_UNLOCK\"}", channel.LastSettingCommand);
-        Assert.Equal(1, channel.SettingReads);
+        Assert.Equal(2, channel.SettingReads);
+        Assert.Equal(["quick-toggle: WinKey target=on before=off after=on"], log);
+    }
+
+    // The official console or a hotkey may have changed a switch since this app last showed it. Should the
+    // service flip a switch on any command, a command for the state it already has would turn it back.
+    [Fact]
+    public async Task SetShortcut_AlreadyAtTheTarget_SendsNothing()
+    {
+        var channel = new FakeChannel { SettingStatus = "{\"FnKey\":\"FNKEY_LOCK\"}" };
+        var log = new List<string>();
+        var controller = new GcuQuickControlsController(channel, diagnostic: (area, line) => log.Add($"{area}: {line}"));
+
+        var result = await controller.SetShortcutAsync(ShortcutControl.FnKey, false, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Contains("当前已禁用", result.Reason, StringComparison.Ordinal);
+        Assert.Null(channel.LastSettingCommand);
+        Assert.Equal(["quick-toggle: FnKey target=off already; nothing sent"], log);
+    }
+
+    [Fact]
+    public async Task SetSystemToggle_AlreadyAtTheTarget_SendsNothing()
+    {
+        var channel = new FakeChannel { DeviceSwitchStatus = "{\"TochpadEnable\":true}" };
+        var log = new List<string>();
+        var controller = new GcuQuickControlsController(
+            channel, (_, _) => Task.CompletedTask, diagnostic: (area, line) => log.Add($"{area}: {line}"));
+
+        var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, true, CancellationToken.None);
+
+        Assert.True(result.Succeeded);
+        Assert.Contains("当前已开启", result.Reason, StringComparison.Ordinal);
+        Assert.Null(channel.LastSettingCommand);
+        Assert.Equal(["quick-toggle: Touchpad target=on already; nothing sent"], log);
+    }
+
+    [Fact]
+    public async Task SetSystemToggle_UnreadableBeforeTheWrite_StillSendsTheCommand()
+    {
+        var channel = new FakeChannel
+        {
+            DeviceReadException = new TimeoutException("device timeout"),
+            SettingReadException = new TimeoutException("setting timeout")
+        };
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await controller.SetSystemToggleAsync(SystemToggleControl.Webcam, false, CancellationToken.None));
+
+        Assert.Equal("{\"Action\":\"WEBCAM_OFF\"}", channel.LastSettingCommand);
     }
 
     [Fact]
@@ -686,12 +846,16 @@ public sealed class GcuQuickControlsControllerTests
     public async Task SetSystemToggle_WritesOfficialActionAndVerifiesAvailableReadback()
     {
         var channel = new FakeChannel { DeviceSwitchStatus = "{\"TochpadEnable\":false}" };
-        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+        channel.DeviceSwitchStatuses.Enqueue("{\"TochpadEnable\":true}");
+        var log = new List<string>();
+        var controller = new GcuQuickControlsController(
+            channel, (_, _) => Task.CompletedTask, diagnostic: (area, line) => log.Add($"{area}: {line}"));
 
         var result = await controller.SetSystemToggleAsync(SystemToggleControl.Touchpad, false, CancellationToken.None);
 
         Assert.True(result.Succeeded);
         Assert.Equal("{\"Action\":\"TOUCHPAD_OFF\"}", channel.LastSettingCommand);
+        Assert.Equal(["quick-toggle: Touchpad target=off before=on after=off"], log);
     }
 
     [Fact]
@@ -704,13 +868,16 @@ public sealed class GcuQuickControlsControllerTests
 
         Assert.False(result.Succeeded);
         Assert.Contains("无法确认", result.Reason, StringComparison.Ordinal);
+        // A status that leaves the switch out says nothing about it, so the command still goes out.
+        Assert.Equal("{\"Action\":\"WIFI_ON\"}", channel.LastSettingCommand);
     }
 
     [Fact]
     public async Task BluetoothToggleWaitsForTheKnownSlowOemRadioTransition()
     {
         var channel = new FakeChannel();
-        for (var attempt = 0; attempt < 5; attempt++)
+        // One read before the write, then five that still show the radio off.
+        for (var attempt = 0; attempt < 6; attempt++)
             channel.DeviceSwitchStatuses.Enqueue("{\"BTEnable\":false}");
         channel.DeviceSwitchStatuses.Enqueue("{\"BTEnable\":true}");
         var delays = new List<TimeSpan>();
@@ -1037,6 +1204,240 @@ public sealed class GcuQuickControlsControllerTests
         Assert.Contains(channel.LightingWrites, write => write.Zone == LightingZone.Logo);
     }
 
+    private const string ConnectedCooler = """{"connected":true,"LC_action":true,"DevMACString":"saved"}""";
+    private const string DisconnectedCooler = """{"connected":false,"LC_action":true,"DevMACString":"saved"}""";
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(null, false)]
+    public async Task WakeLeavesConnectedOrUnknownWindowsLinkAlone(bool? link, bool expected)
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        var controller = new GcuQuickControlsController(channel, readLink: (_, _) => Task.FromResult(link));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.Equal(expected, result.Succeeded);
+        Assert.Empty(channel.LiquidWrites);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConnectRepairsStaleGcuOnlyIfWindowsStaysDown(bool stale)
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        var link = false;
+        channel.OnLiquidWrite = () =>
+        {
+            var command = channel.LastLiquidCommand;
+            channel.LiquidStatus = command == GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Disconnect)
+                ? DisconnectedCooler : ConnectedCooler;
+            link = !stale || channel.LiquidWrites.Count == 3;
+        };
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(link));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.True(result.Succeeded);
+        Assert.Equal(stale ? 3 : 1, channel.LiquidWrites.Count);
+        Assert.Equal(GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Connect), channel.LiquidWrites[0]);
+        if (stale) Assert.Equal(GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Disconnect), channel.LiquidWrites[1]);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task DisconnectedOemSessionOnLiveBluetoothLinkOnlySendsConnect(bool manual)
+    {
+        var channel = new FakeChannel { LiquidStatus = DisconnectedCooler };
+        channel.OnLiquidWrite = () => channel.LiquidStatus = ConnectedCooler;
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(true));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", manual, default);
+        Assert.True(result.Succeeded);
+        Assert.Equal([GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Connect)], channel.LiquidWrites);
+    }
+
+    [Fact]
+    public async Task ConnectionChangingBetweenReadsCancelsCommandForAnUnknownWindowsLink()
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        channel.LiquidStatuses.Enqueue(DisconnectedCooler);
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(null));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.False(result.Succeeded);
+        Assert.Empty(channel.LiquidWrites);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public async Task AmbiguousOrRecoveredLinkBeforeResetNeverGetsDisconnected(bool? value)
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        var reads = 0;
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask,
+            (_, _) => Task.FromResult(++reads <= 4 ? false : value));
+        await controller.RecoverLiquidCoolingLinkAsync("saved", true, default);
+        Assert.Equal([GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Connect)], channel.LiquidWrites);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RepairStopsIfSelectedDeviceChangesOrCallerCancelsAfterDisconnect(bool cancel)
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        using var cts = new CancellationTokenSource();
+        channel.OnLiquidWrite = () =>
+        {
+            if (channel.LiquidWrites.Count != 2) return;
+            channel.LiquidStatus = DisconnectedCooler.Replace("saved", "other");
+            if (cancel) cts.Cancel();
+        };
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(false));
+        if (cancel)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => controller.RecoverLiquidCoolingLinkAsync("saved", false, cts.Token).AsTask());
+        else
+            Assert.False((await controller.RecoverLiquidCoolingLinkAsync("saved", false, cts.Token)).Succeeded);
+        Assert.Equal(2, channel.LiquidWrites.Count);
+    }
+
+    [Theory]
+    [InlineData(false, "{}")]
+    [InlineData(true, "{}")]
+    [InlineData(true, """{"connected":false,"LC_action":true}""")]
+    public async Task RepairWaitsForTheSameDeviceAfterAnUnidentifiedRead(bool reset, string missing)
+    {
+        var channel = new FakeChannel { LiquidStatus = reset ? ConnectedCooler : DisconnectedCooler };
+        bool link = false;
+        channel.OnLiquidWrite = () =>
+        {
+            var disconnect = channel.LastLiquidCommand == GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Disconnect);
+            if (!reset || disconnect) channel.LiquidStatuses.Enqueue(missing);
+            channel.LiquidStatus = disconnect ? DisconnectedCooler : ConnectedCooler;
+            link = !reset || channel.LiquidWrites.Count == 3;
+        };
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(link));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.True(result.Succeeded);
+        Assert.False(result.NoCommandIssued);
+        Assert.Equal(reset ? 3 : 1, channel.LiquidWrites.Count);
+    }
+
+    [Fact]
+    public async Task MissingConnectionFlagThroughoutDisconnectReadbackNeverAuthorizesReconnect()
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        channel.OnLiquidWrite = () =>
+        {
+            if (channel.LiquidWrites.Count == 2) channel.LiquidStatus = """{"LC_action":true,"DevMACString":"saved"}""";
+        };
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(false));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.False(result.Succeeded);
+        Assert.False(result.NoCommandIssued);
+        Assert.Equal(2, channel.LiquidWrites.Count);
+    }
+
+    // Disconnect names no device. A cooler connected while Windows was read the last time is never the one
+    // disconnected: after that read the GCU must still name this cooler, connected.
+    [Fact]
+    public async Task ResetStopsWhenAnotherCoolerIsConnectedDuringTheLastWindowsRead()
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        var reads = 0;
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) =>
+        {
+            // The first read, four after Connect, then the one right before the reset.
+            if (++reads == 6) channel.LiquidStatus = ConnectedCooler.Replace("saved", "other");
+            return Task.FromResult<bool?>(false);
+        });
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.False(result.Succeeded);
+        Assert.Equal(6, reads);
+        Assert.Equal([GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Connect)], channel.LiquidWrites);
+    }
+
+    private const string CoolerWithoutConnection = """{"LC_action":true,"DevMACString":"saved"}""";
+
+    // A reply without the connection fields says nothing about the link. An automatic attempt sends nothing on it;
+    // a manual one sends a plain Connect, confirmed only by a reply that does say connected.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReplyWithoutConnectionFieldsStartsOnlyAManualAttempt(bool manual)
+    {
+        var channel = new FakeChannel { LiquidStatus = CoolerWithoutConnection };
+        channel.OnLiquidWrite = () => channel.LiquidStatus = ConnectedCooler;
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask, (_, _) => Task.FromResult<bool?>(true));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", manual, default);
+        string[] expected = manual ? [GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Connect)] : [];
+        Assert.Equal(manual, result.Succeeded);
+        Assert.Equal(!manual, result.NoCommandIssued);
+        Assert.Equal(expected, channel.LiquidWrites);
+        // A success comes with the reply that confirmed it.
+        Assert.Equal(manual, result.ConfirmedState is { HasConnectionReadback: true, Connected: true, SelectedDeviceId: "saved" });
+    }
+
+    // Such a reply is not "already disconnected" either: the disconnect is sent, and only a reply that says
+    // disconnected confirms it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualDisconnectNeedsAReplyThatSaysDisconnected(bool answered)
+    {
+        var channel = new FakeChannel { LiquidStatus = CoolerWithoutConnection };
+        channel.OnLiquidWrite = () => channel.LiquidStatus = answered ? DisconnectedCooler : CoolerWithoutConnection;
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+        var result = await controller.DisconnectLiquidCoolingAsync(default);
+        Assert.Equal(answered, result.Succeeded);
+        Assert.False(result.NoCommandIssued);
+        Assert.Equal([GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Disconnect)], channel.LiquidWrites);
+    }
+
+    // A refusal before the write says nothing was sent.
+    [Fact]
+    public async Task DisconnectRefusedBeforeTheWrite_SaysNothingWasSent()
+    {
+        var channel = new FakeChannel { LiquidStatus = """{"connected":true,"LC_action":false,"DevMACString":"saved"}""" };
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+        var result = await controller.DisconnectLiquidCoolingAsync(default);
+        Assert.False(result.Succeeded);
+        Assert.True(result.NoCommandIssued);
+        Assert.Empty(channel.LiquidWrites);
+    }
+
+    // A reset is confirmed by a reply that says disconnected with no cooler named, never by one without the
+    // connection fields.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ResetNeedsAReplyThatSaysDisconnected(bool answered)
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        channel.OnLiquidWrite = () => channel.LiquidStatus = answered
+            ? """{"connected":false,"LC_action":true,"DevMACString":""}"""
+            : """{"LC_action":true,"DevMACString":""}""";
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask);
+        var result = await controller.ResetLiquidCoolingDeviceAsync(default);
+        Assert.Equal(answered, result.Succeeded);
+        Assert.Equal([GcuQuickControlsCommand.LiquidCoolingAction(LiquidCoolingDeviceAction.Reset)], channel.LiquidWrites);
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("denied")]
+    [InlineData("changed")]
+    public async Task RejectedPreflightExplicitlyConfirmsNoCommand(string reason)
+    {
+        var channel = new FakeChannel { LiquidStatus = ConnectedCooler };
+        if (reason == "denied") channel.LiquidStatus = """{"connected":true,"LC_action":false,"DevMACString":"saved"}""";
+        if (reason == "changed") channel.LiquidStatuses.Enqueue(DisconnectedCooler);
+        var controller = new GcuQuickControlsController(channel, (_, _) => Task.CompletedTask,
+            (_, _) => Task.FromResult<bool?>(reason == "unknown" ? null : false));
+        var result = await controller.RecoverLiquidCoolingLinkAsync("saved", false, default);
+        Assert.True(result.NoCommandIssued);
+        Assert.False(result.Succeeded);
+        Assert.Empty(channel.LiquidWrites);
+    }
+
     private sealed class FakeChannel : IGcuQuickControlsChannel
     {
         public Exception? SettingReadException { get; set; }
@@ -1050,6 +1451,8 @@ public sealed class GcuQuickControlsControllerTests
         public string? LastSettingCommand { get; private set; }
         public string? LastKeyboardCommand { get; private set; }
         public string? LastBatteryCommand { get; private set; }
+        public Action? OnLiquidWrite { get; set; }
+        public List<string> LiquidWrites { get; } = [];
         public string? LastLiquidCommand { get; private set; }
         public string? LastBatteryChargeLimitCommand { get; private set; }
         public int? BatteryChargeLimitPercent { get; set; }
@@ -1097,7 +1500,8 @@ public sealed class GcuQuickControlsControllerTests
         public ValueTask<int?> ReadBatteryChargeLimitAsync(CancellationToken cancellationToken) =>
             ChargeLimitReadException is { } exception ? ValueTask.FromException<int?>(exception) :
                 ValueTask.FromResult(BatteryChargeLimitPercent);
-        public ValueTask WriteSettingAsync(string payload, CancellationToken cancellationToken) { LastSettingCommand = payload; return ValueTask.CompletedTask; }
+        public int SettingWrites { get; private set; }
+        public ValueTask WriteSettingAsync(string payload, CancellationToken cancellationToken) { SettingWrites++; LastSettingCommand = payload; return ValueTask.CompletedTask; }
         public ValueTask WriteKeyboardAsync(string payload, CancellationToken cancellationToken) { LastKeyboardCommand = payload; return ValueTask.CompletedTask; }
         public ValueTask WriteLightingAsync(LightingZone zone, string payload, CancellationToken cancellationToken)
         {
@@ -1130,7 +1534,7 @@ public sealed class GcuQuickControlsControllerTests
             while (!LightingWrites.Any(write => write.Zone == zone)) await Task.Delay(5);
         }
         public ValueTask WriteBatteryProtectionAsync(string payload, CancellationToken cancellationToken) { LastBatteryCommand = payload; return ValueTask.CompletedTask; }
-        public ValueTask WriteLiquidCoolingAsync(string payload, CancellationToken cancellationToken) { LastLiquidCommand = payload; return ValueTask.CompletedTask; }
+        public ValueTask WriteLiquidCoolingAsync(string payload, CancellationToken cancellationToken) { LiquidWrites.Add(payload); LastLiquidCommand = payload; OnLiquidWrite?.Invoke(); return ValueTask.CompletedTask; }
         public ValueTask WriteBatteryChargeLimitAsync(string payload, CancellationToken cancellationToken) { LastBatteryChargeLimitCommand = payload; return ValueTask.CompletedTask; }
     }
 }

@@ -24,6 +24,9 @@ public static class CpuIdDecoder
             architecture);
     }
 
+    /// <summary>AMD package type from CPUID 8000_0001h EBX bits 31..28.</summary>
+    public static int PackageType(int extendedEbx) => (int)((uint)extendedEbx >> 28);
+
     public static CpuVendor Vendor(string? vendorId) => vendorId?.Trim() switch
     {
         "GenuineIntel" => CpuVendor.Intel,

@@ -70,6 +70,9 @@ RevoHelper 自有代码采用 MIT 许可证，Copyright (c) 2026 Astral Memory�
    LpcACPIEC、LpcCrOSEC、LpcIO、RyzenSMU、SmbusI801、SmbusNCT6793、SmbusPIIX4。
    上游 LHM 更新记录：https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/commit/4b3ed8bb4623128927480aaa8cdf0d9e09ebc999
    已与 0.2.2 官方发行包逐字节核对全部 12 个嵌入模块，内容一致。
+   RevoHelper 另直接加载其中两个模块（未修改，取自 LHM 原样内嵌的资源）：
+   RyzenSMU 用于 AMD 曲线优化器 Beta（读取各核心曲线值、发送全核偏移），
+   AMDFamily17 用于读取 CCD 与核心映射。不修改、替换或安装这些模块及 PawnIO 驱动。
    原版 0.2.2 源码 ZIP 另作为 Base64 附件保留在本文件末尾。
    两个附件均为上游已开源的第三方模块源码，不包含 RevoHelper 应用源码。
 

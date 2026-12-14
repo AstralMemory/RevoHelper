@@ -304,10 +304,15 @@ public sealed class WindowsProcessorFrequencyLimitControllerTests
         Assert.True((await controller.ApplyAsync(
             ProcessorFrequencyLimitPolicy.Uniform(3100), CancellationToken.None)).Succeeded);
         api.Values[WindowsProcessorFrequencyLimitController.MaximumFrequencySetting] = (2500, 3100);
+        var acWritesBefore = api.AcWrites.Count;
 
         var recovered = await controller.RecoverAsync(CancellationToken.None);
 
         Assert.True(recovered.Succeeded, recovered.Reason);
+        // Only what is restored is written: the field set elsewhere is not even written back with its own value,
+        // so a change made between the read and the write is not overwritten either.
+        Assert.DoesNotContain(api.AcWrites.Skip(acWritesBefore),
+            write => write.Setting == WindowsProcessorFrequencyLimitController.MaximumFrequencySetting);
         var current = await controller.ReadAsync(CancellationToken.None);
         Assert.Equal(2500u, current.AcMaximumMhz);
         Assert.Equal(0u, current.DcMaximumMhz);

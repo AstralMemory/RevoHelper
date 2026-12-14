@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.ComponentModel;
 using System.Collections.ObjectModel;
@@ -54,6 +55,16 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private readonly Dictionary<string, FanCurveTable> fanDraftsByProfile = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CpuPowerLimitProfile> powerReadbacksByProfile = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CpuPowerLimitDraft> powerDraftsByProfile = new(StringComparer.OrdinalIgnoreCase);
+    // Profiles whose PL1 or PL2 is still the 45/65 placeholder: no OEM file and nothing saved. Each becomes the profile's
+    // own once the user sets it or it is read for the profile; one set alone does not make the other its own. Until
+    // both are, PL is neither written nor saved as the profile's.
+    private readonly HashSet<string> placeholderPl1 = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> placeholderPl2 = new(StringComparer.OrdinalIgnoreCase);
+    private const string PowerPl1MissingMessage = "PL1 还没有这个档位自己的数值，这次没有写入功耗；把 PL1 也设好后再应用。";
+    private const string PowerPl2MissingMessage = "PL2 还没有这个档位自己的数值，这次没有写入功耗；把 PL2 也设好后再应用。";
+    private const string SettingsNotSavedPrefix = "设置保存失败，重启后不会保留";
+    private const string PerformanceSaveFailedMessage = "设置已应用，但保存失败，重启后不会保留；可以再试一次。";
+    private const string ChangedElsewhereBeforeApplyMessage = "档位已在别处切换，这次修改未应用。";
     private readonly Dictionary<string, ProcessorBoostMode> boostDraftsByProfile = new(StringComparer.OrdinalIgnoreCase)
     {
         ["office:1"] = ProcessorBoostMode.EfficientEnabled,
@@ -62,16 +73,18 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         ["turbo:HighEfficiency"] = ProcessorBoostMode.Aggressive,
         ["custom:1"] = ProcessorBoostMode.Aggressive,
         ["custom:2"] = ProcessorBoostMode.Aggressive,
-        ["custom:3"] = ProcessorBoostMode.Aggressive
+        ["custom:3"] = ProcessorBoostMode.Aggressive,
+        ["custom:4"] = ProcessorBoostMode.Aggressive,
+        ["custom:5"] = ProcessorBoostMode.Aggressive
     };
-    private readonly Dictionary<string, int> frequencyDraftsByProfile = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, int> efficiencyFrequencyDraftsByProfile = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, bool> frequencyConfiguredByProfile = new(StringComparer.OrdinalIgnoreCase);
+    // Each profile's own frequency cap. A profile missing here shows its first-use draft.
+    private readonly Dictionary<string, FrequencyDraft> frequencyDrafts = new(StringComparer.OrdinalIgnoreCase);
     private string statusMessage = "正在初始化设备状态…";
     private string telemetryStatusMessage = "正在初始化设备状态…";
     private bool hasOperationFeedback;
     private readonly Dictionary<(DeviceKind Kind, string Model), DateTimeOffset> deviceSampleTimes = [];
-    private DateTimeOffset? oemCpuTemperatureAt;
+    private sealed record OemTemperature(double Celsius, DateTimeOffset At, long Timestamp);
+    private OemTemperature? oemCpuTemperature;
     private static readonly TimeSpan TelemetryMaximumAge = TimeSpan.FromSeconds(4);
     private FanCurveTable? fanReadback;
     private FanCurveTable? fanDraft;
@@ -82,7 +95,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool isFanTransitionSensitivityEnabled = true;
     private int fanTransitionSensitivity = 18;
     private string fanStatusText = "等待读取官方风扇表";
-    private double? oemCpuTemperatureC;
     private int selectedCustomProfileIndex = 1;
     private ProcessorBoostMode selectedProcessorBoostMode = ProcessorBoostMode.Aggressive;
     private string? livePerformanceReadbackText;
@@ -98,8 +110,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private volatile bool isShuttingDown;
     private PlatformModeSelection? pendingFrequencyObservation;
     private long pendingFrequencyObservationRevision;
-    // A start-up or resume resync merged into the pending observation of the same mode.
-    private bool pendingFrequencyObservationResync;
     // The pending observation's outcome, awaited by a resync merged into it.
     private TaskCompletionSource<bool>? pendingFrequencyObservationResult;
     private PlatformModeSelection? modeOnlyPlatformSelection;
@@ -113,10 +123,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool isApplyingGpuOutputMode;
     private string gpuOutputStatusText = "等待读取当前显卡输出模式";
     private bool isProcessorFrequencyLimitEnabled;
-    private int selectedMaximumProcessorFrequencyMhz = 3100;
-    private int selectedMaximumEfficiencyCoreFrequencyMhz = 3100;
+    // Null is "不限".
+    private int? selectedMaximumProcessorFrequencyMhz;
+    private int selectedMaximumEfficiencyCoreFrequencyMhz = MaximumFrequencyCapMhz;
     private bool isSeparateCoreFrequencyLimitEnabled;
     private string processorFrequencyLimitStatusText = "等待读取当前 Windows 频率上限";
+    // The line shows a value read before the profile on screen changed: it says it is updating until a read.
+    private bool frequencyReadbackOwed;
+    private bool frequencyReadbackShown;
     private RuntimeCapabilitySnapshot? runtimeCapabilities;
     private bool isManagingConflictServices;
     private string conflictServiceOperationStatusText = "选择服务后可临时停止或恢复运行。";
@@ -129,6 +143,19 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool isTouchpadEnabled;
     private bool isWebcamEnabled;
     private bool isCopilotKeyEnabled;
+    // Key and device switch writes running now and how many have started, and what each switch's latest write
+    // wants until a few seconds after its answer (ShowsObserved).
+    private int keyboardControlWrites;
+    private int keyboardControlWriteGeneration;
+    private readonly Dictionary<Enum, KeyControlTarget> keyControlTargets = [];
+    private readonly Dictionary<Enum, SemaphoreSlim> keyControlWriteGates = [];
+    private DateTimeOffset? keyControlRecheckAt;
+    private static readonly TimeSpan KeyControlSettleTime = TimeSpan.FromSeconds(3);
+    // HidDifferentState: a different state came while the write was out and was kept off the switch.
+    private sealed record KeyControlTarget(bool Value, int Write, DateTimeOffset? SettlesAt, bool HidDifferentState = false);
+    // For a read still out: when each switch last had a newer word, a status naming it or a write to it.
+    private long keyFieldSequence;
+    private readonly Dictionary<Enum, long> keyFieldChangedAt = [];
     private bool isKeyboardLightingEnabled;
     private bool isSelectedLightingZoneEnabled = true;
     private string lightingColorHex = "#8000FF";
@@ -141,7 +168,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool isLiquidCoolingConnected;
     private LiquidCoolingFanMode selectedLiquidCoolingFanMode = LiquidCoolingFanMode.Balanced;
     private LiquidCoolingPumpMode selectedLiquidCoolingPumpMode = LiquidCoolingPumpMode.Balanced;
-    private string? liquidCoolingConnectionStatus;
     private int? liquidCoolingFanDutyPercent;
     private int? liquidCoolingPumpDutyPercent;
     private string? selectedLiquidCoolingDeviceId;
@@ -151,7 +177,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool? liquidCoolingMeterNormal;
     private bool isLiquidCoolingBusy;
     private bool isRefreshingLiquidCoolingStatus;
-    private bool isAutoConnectingLiquidCooling;
     private string liquidCoolingStatusText = "等待读取官方水冷状态。";
     private BatteryProtectionMode selectedBatteryProtectionMode = BatteryProtectionMode.Balanced;
     private int? batteryPercent;
@@ -229,8 +254,21 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         ILatestReleaseSource? latestReleaseSource = null,
         IDiagnosticReportSource? diagnosticReport = null,
         ProcessorCoreClasses? processorCoreClasses = null,
-        OfficialFrontendExit? officialFrontendExit = null)
+        OfficialFrontendExit? officialFrontendExit = null,
+        Func<(bool? Online, int? Battery)>? amdTestPowerStatus = null,
+        Func<long>? amdTimestamp = null,
+        Func<SystemStatusSnapshot>? systemStatusReader = null,
+        Func<long>? clickClock = null,
+        Func<MachineIdentity, IAmdCurveControl>? amdCurveFactory = null,
+        IAmdCurveSessionLog? amdCurveSession = null)
     {
+        this.clickClock = clickClock ?? (() => Environment.TickCount64);
+        this.amdCurveFactory = amdCurveFactory;
+        this.amdCurveSession = amdCurveSession;
+        this.amdTestPowerStatus = amdTestPowerStatus;
+        this.amdTimestamp = amdTimestamp ?? System.Diagnostics.Stopwatch.GetTimestamp;
+        this.systemStatusReader = systemStatusReader ?? RevoHelper.Hardware.Windows.Telemetry.WindowsSystemStatusReader.Read;
+        amdTelemetryEnabled = dashboard.Identity.Cpu.Vendor is CpuVendor.Amd;
         this.officialFrontendExit = officialFrontendExit;
         this.latestReleaseSource = latestReleaseSource;
         this.diagnosticReport = diagnosticReport;
@@ -285,8 +323,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 frequencyLimitController ?? new NullProcessorFrequencyLimitController(),
                 diagnostic: diagnostic);
         }
-        LoadSavedPerformanceProfiles(settings.PerformanceProfiles);
+        LoadSavedPerformanceProfiles(settings);
         SwitchFrequencyDraftForCurrentProfile();
+        RefreshAmdCurveCard();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -781,6 +820,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public void UpdateDashboard(HomeDashboard dashboard)
     {
         Dashboard = dashboard;
+        amdTelemetryEnabled = IsAmdCurveTestVisible;
         Devices.Clear();
         foreach (var device in dashboard.Devices)
         {
@@ -789,6 +829,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(Dashboard));
         OnPropertyChanged(nameof(Profiles));
         OnPropertyChanged(nameof(MachineName));
+        OnPropertyChanged(nameof(IsAmdCurveTestVisible));
+        OnPropertyChanged(nameof(AmdCurveSpecificationText));
+        RefreshAmdCurveCard();
+        RefreshAmdCurveReadinessIfSettingsOpen();
+        OnPropertyChanged(nameof(CanRecordAmdCurveTest));
     }
 
     public bool IsReadOnlyPreview => true;
@@ -796,9 +841,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool IsPlatformSwitchPending => isApplyingPlatformMode &&
         Volatile.Read(ref platformCommandRevision) == Volatile.Read(ref platformRequestRevision);
 
-    public string ReleaseVersionText => "V1.0.9";
+    public string ReleaseVersionText => "V1.1.0";
 
-    public string ReleaseBadgeText => "V1.0.9";
+    public string ReleaseBadgeText => ReleaseVersionText.Replace("Snapshot ", "S", StringComparison.Ordinal);
 
     public string AppVersionText => $"RevoHelper {ReleaseVersionText} · {UiCopy.OpenSourceAndFree}";
 
@@ -832,6 +877,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(DrawerTitle));
             OnPropertyChanged(nameof(DrawerDescription));
             OnPropertyChanged(nameof(AppVersionText));
+            OnPropertyChanged(nameof(ProcessorFrequencyLimitEditorText));
         }
     }
 
@@ -949,20 +995,36 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         private set { if (liquidCoolingStatusText == value) return; liquidCoolingStatusText = value; OnPropertyChanged(); }
     }
 
-    public string LiquidCoolingFanStatusText => !IsLiquidCoolingConnected
+
+
+    public string LiquidCoolingFanStatusText => liquidCoolingReadUnavailable || liquidCoolingGcuConnected is null
+        ? "状态未知"
+        : !IsLiquidCoolingConnected
         ? "未连接"
         : liquidCoolingFanDutyPercent is { } percent ? $"{percent}%" : "状态未知";
 
-    public string LiquidCoolingPumpStatusText => !IsLiquidCoolingConnected
+    public string LiquidCoolingPumpStatusText => liquidCoolingReadUnavailable || liquidCoolingGcuConnected is null
+        ? "状态未知"
+        : !IsLiquidCoolingConnected
         ? "未连接"
         : liquidCoolingPumpDutyPercent switch
         {
-            > 0 => "运行中",
-            0 => "已停止",
+            // PumpDuty is the value the official service keeps, not a measured pump speed, and it can be left
+            // over from before sleep: the card reports the setting, never that the pump is actually turning.
+            > 0 => "已开启",
+            0 => "已关闭",
             _ => "状态未知"
         };
 
-    public string LiquidCoolingConnectionStatusText => IsLiquidCoolingConnected ? "已连接" : "未连接";
+    private bool liquidCoolingReadUnavailable = true;
+    public string LiquidCoolingConnectionStatusText => liquidCoolingReadUnavailable ? "状态未知" :
+        (liquidCoolingGcuConnected, windowsLiquidCoolingConnected) switch
+        {
+            (true, true) => "已连接",
+            (true, null) => "官方报告已连接，蓝牙未确认",
+            (null, _) => "连接状态未确认",
+            _ => "未连接"
+        };
 
     public ObservableCollection<string> LiquidCoolingDevices { get; }
 
@@ -1020,11 +1082,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public string LiquidCoolingPrimingButtonText => IsLiquidCoolingPriming ? "注水进行中" : "注水模式";
 
     public bool CanScanLiquidCooling => !IsLiquidCoolingBusy && !IsLiquidCoolingPriming;
-    public bool CanConnectLiquidCooling => !IsLiquidCoolingBusy && !IsLiquidCoolingConnected &&
-        !IsLiquidCoolingPriming && liquidCoolingCanControl != false && !string.IsNullOrWhiteSpace(SelectedLiquidCoolingDeviceId);
+    public bool CanConnectLiquidCooling => !IsLiquidCoolingBusy && !liquidCoolingReadUnavailable &&
+        !IsLiquidCoolingPriming && !IsLiquidCoolingConnected &&
+        liquidCoolingCanControl != false && !string.IsNullOrWhiteSpace(SelectedLiquidCoolingDeviceId);
     public bool CanDisconnectLiquidCooling => !IsLiquidCoolingBusy && !IsLiquidCoolingPriming && IsLiquidCoolingConnected && liquidCoolingCanControl != false;
     public bool CanPrimeLiquidCooling => !IsLiquidCoolingBusy && !IsLiquidCoolingPriming && IsLiquidCoolingConnected && liquidCoolingCanControl == true;
-    public bool CanResetLiquidCooling => !IsLiquidCoolingBusy && !IsLiquidCoolingPriming && liquidCoolingCanControl == true;
+    public bool CanResetLiquidCooling => !IsLiquidCoolingBusy && !liquidCoolingReadUnavailable && !IsLiquidCoolingPriming && liquidCoolingCanControl == true;
     public bool CanControlLiquidCoolingStrategy => !IsLiquidCoolingBusy && !IsLiquidCoolingPriming && IsLiquidCoolingConnected;
 
     public bool IsLiquidCoolingAutoConnectEnabled
@@ -1035,7 +1098,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (value == applicationSettings.AutoConnectLiquidCooling) return;
             if (!TrySaveSettings(applicationSettings with { AutoConnectLiquidCooling = value })) return;
             if (!value) CancelLiquidCoolingRecovery();
-            else liquidCoolingStartupAutoConnectSuppressed = false;
+            else if (!liquidCoolingManuallyDisconnected) liquidCoolingStartupAutoConnectSuppressed = false;
 
             OnPropertyChanged();
             LiquidCoolingStatusText = value
@@ -1425,11 +1488,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public PerformanceMonitorPanelViewModel Monitor { get; } = new();
 
-    public void OpenPerformanceMonitor()
-    {
-        ActiveDrawer = HomeDrawer.PerformanceMonitor;
-        StatusMessage = "性能监控设置已展开";
-    }
+    public void OpenPerformanceMonitor() => ActiveDrawer = HomeDrawer.PerformanceMonitor;
 
     private async Task<bool> PauseDynamicForManualControlAsync(CancellationToken cancellationToken = default)
     {
@@ -1784,6 +1843,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var clamped = Math.Clamp(value, 5, draft.Pl2Watts);
             if (draft.Pl1Watts == clamped) return;
             draft.Pl1Watts = clamped;
+            placeholderPl1.Remove(CurrentPowerLimitKey);
+            NotePerformanceEdit();
             RefreshPerformanceProperties();
         }
     }
@@ -1797,8 +1858,27 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var clamped = Math.Clamp(value, draft.Pl1Watts, 250);
             if (draft.Pl2Watts == clamped) return;
             draft.Pl2Watts = clamped;
+            placeholderPl2.Remove(CurrentPowerLimitKey);
+            NotePerformanceEdit();
             RefreshPerformanceProperties();
         }
+    }
+
+    // Changes made through the PL and frequency editors and sliders, and the profile the last one went to. Values
+    // the app shows by itself (a live read, another profile) never count: the window tells an edit from a refresh.
+    private long performanceEdits;
+    private string? lastPerformanceEditKey;
+
+    public long PerformanceEditCount => performanceEdits;
+
+    /// <summary>Whether a value of the profile now on screen was changed since <paramref name="editCount"/>.</summary>
+    public bool HasPerformanceEditSince(long editCount) =>
+        performanceEdits != editCount && lastPerformanceEditKey == CurrentPowerLimitKey;
+
+    private void NotePerformanceEdit()
+    {
+        performanceEdits++;
+        lastPerformanceEditKey = CurrentPowerLimitKey;
     }
 
     public bool IsPerformanceDraftValid =>
@@ -1864,6 +1944,32 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         ? "本地草稿有效 · PL1 不高于 PL2"
         : "数值无效 · 请检查 5–250 W 范围与 PL1 / PL2 顺序";
 
+    public const int MinimumFrequencyCapMhz = 1000;
+    public const int MaximumFrequencyCapMhz = 6000;
+    /// <summary>The slider's extra notch right of 6000: "不限". A place on screen only; settings never hold it.</summary>
+    public const int UnlimitedFrequencyPosition = 6100;
+    // The only first-use value. Office shows it; only the user's own switch puts it into effect.
+    private const int OfficeFirstUseFrequencyMhz = 4500;
+
+    /// <summary>One profile's frequency cap as the user left it. The numbers stay while the cap is off.</summary>
+    /// <param name="Configured">The cap was switched on or off in this profile at least once.</param>
+    /// <param name="PerformanceMhz">The cap, or the P-core cap with separate caps: 1000–6000 MHz, or null for "不限".</param>
+    /// <param name="Separate">Separate P- and E-core caps. They need a P-core value.</param>
+    /// <param name="EfficiencyMhz">The E-core cap last chosen; null before separate caps were first used.</param>
+    private sealed record FrequencyDraft(
+        bool Configured, bool Enabled, int? PerformanceMhz, bool Separate, int? EfficiencyMhz);
+
+    // Office starts from a visible 4500; every other profile starts at "不限", so turning its cap on caps nothing.
+    private static FrequencyDraft FirstUseFrequencyDraft(string key) => new(false, false,
+        string.Equals(key, "office:1", StringComparison.OrdinalIgnoreCase) ? OfficeFirstUseFrequencyMhz : null,
+        false, null);
+
+    private FrequencyDraft FrequencyDraftFor(string key) =>
+        frequencyDrafts.TryGetValue(key, out var draft) ? draft : FirstUseFrequencyDraft(key);
+
+    private void UpdateCurrentFrequencyDraft(Func<FrequencyDraft, FrequencyDraft> change) =>
+        frequencyDrafts[CurrentPowerLimitKey] = change(FrequencyDraftFor(CurrentPowerLimitKey));
+
     public bool IsProcessorFrequencyLimitEnabled
     {
         get => isProcessorFrequencyLimitEnabled;
@@ -1871,31 +1977,68 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             if (isProcessorFrequencyLimitEnabled == value) return;
             isProcessorFrequencyLimitEnabled = value;
-            frequencyConfiguredByProfile[CurrentPowerLimitKey] = true;
-            frequencyDraftsByProfile[CurrentPowerLimitKey] = value
-                ? selectedMaximumProcessorFrequencyMhz
-                : 0;
-            // The profile keeps its separate-caps choice and E-core value; the P-core value is not
-            // kept while the cap is off.
+            // The profile keeps its numbers and its separate-caps choice either way.
+            UpdateCurrentFrequencyDraft(draft => draft with { Configured = true, Enabled = value });
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(CanToggleSeparateCoreFrequencyLimits));
+        }
+    }
+
+    /// <summary>
+    /// The cap for all cores, or for the P-cores when <see cref="IsSeparateCoreFrequencyLimitEnabled"/>: 1000–6000
+    /// MHz, or <see cref="UnlimitedFrequencyPosition"/> for "不限", which only one cap for every core offers.
+    /// </summary>
+    public int SelectedMaximumProcessorFrequencyMhz
+    {
+        get => selectedMaximumProcessorFrequencyMhz ?? UnlimitedFrequencyPosition;
+        set => SetProcessorFrequencyCap(value >= UnlimitedFrequencyPosition && !isSeparateCoreFrequencyLimitEnabled
+            ? null
+            : Math.Clamp(value, MinimumFrequencyCapMhz, MaximumFrequencyCapMhz));
+    }
+
+    /// <summary>The editor beside the slider: a number of MHz, or "不限".</summary>
+    public string ProcessorFrequencyLimitEditorText
+    {
+        get => selectedMaximumProcessorFrequencyMhz is { } cap
+            ? cap.ToString(CultureInfo.InvariantCulture)
+            : UiTextCatalog.Translate("不限", SelectedUiLanguageCode);
+        set
+        {
+            var text = value?.Trim() ?? "";
+            // 0 is Windows' own "no limit". Typed, it must never turn into a cap at the 1000 MHz floor.
+            var unlimited = text == "0" || text == "不限" ||
+                string.Equals(text, UiTextCatalog.Translate("不限", SelectedUiLanguageCode), StringComparison.OrdinalIgnoreCase);
+            if (unlimited && !isSeparateCoreFrequencyLimitEnabled) SetProcessorFrequencyCap(null);
+            else if (!unlimited && int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mhz))
+                SetProcessorFrequencyCap(Math.Clamp(mhz, MinimumFrequencyCapMhz, MaximumFrequencyCapMhz));
+            // Anything else keeps the value, shown again.
             OnPropertyChanged();
         }
     }
 
-    /// <summary>The cap for all cores, or for the P-cores when <see cref="IsSeparateCoreFrequencyLimitEnabled"/>.</summary>
-    public int SelectedMaximumProcessorFrequencyMhz
+    // "不限" needs no unit after it.
+    public string ProcessorFrequencyLimitUnitText => selectedMaximumProcessorFrequencyMhz is null ? "" : "MHz";
+
+    /// <summary>The slider reaches the "不限" notch only while one cap covers every core.</summary>
+    public int ProcessorFrequencySliderMaximum =>
+        isSeparateCoreFrequencyLimitEnabled ? MaximumFrequencyCapMhz : UnlimitedFrequencyPosition;
+
+    private void SetProcessorFrequencyCap(int? cap)
     {
-        get => selectedMaximumProcessorFrequencyMhz;
-        set
-        {
-            var clamped = Math.Clamp(value, 1000, 6000);
-            if (selectedMaximumProcessorFrequencyMhz == clamped) return;
-            selectedMaximumProcessorFrequencyMhz = clamped;
-            if (IsProcessorFrequencyLimitEnabled)
-            {
-                frequencyDraftsByProfile[CurrentPowerLimitKey] = clamped;
-            }
-            OnPropertyChanged();
-        }
+        if (selectedMaximumProcessorFrequencyMhz == cap) return;
+        selectedMaximumProcessorFrequencyMhz = cap;
+        NotePerformanceEdit();
+        // "不限" is one cap for every core; the E-core value stays for later.
+        UpdateCurrentFrequencyDraft(draft => draft with { PerformanceMhz = cap, Separate = cap is not null && draft.Separate });
+        NotifyProcessorFrequencyCap();
+    }
+
+    private void NotifyProcessorFrequencyCap()
+    {
+        OnPropertyChanged(nameof(SelectedMaximumProcessorFrequencyMhz));
+        OnPropertyChanged(nameof(ProcessorFrequencyLimitEditorText));
+        OnPropertyChanged(nameof(ProcessorFrequencyLimitUnitText));
+        OnPropertyChanged(nameof(CanToggleSeparateCoreFrequencyLimits));
     }
 
     /// <summary>The E-core cap; only used when <see cref="IsSeparateCoreFrequencyLimitEnabled"/>.</summary>
@@ -1904,13 +2047,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         get => selectedMaximumEfficiencyCoreFrequencyMhz;
         set
         {
-            var clamped = Math.Clamp(value, 1000, 6000);
+            var clamped = Math.Clamp(value, MinimumFrequencyCapMhz, MaximumFrequencyCapMhz);
             if (selectedMaximumEfficiencyCoreFrequencyMhz == clamped) return;
             selectedMaximumEfficiencyCoreFrequencyMhz = clamped;
-            if (IsProcessorFrequencyLimitEnabled && isSeparateCoreFrequencyLimitEnabled)
-            {
-                efficiencyFrequencyDraftsByProfile[CurrentPowerLimitKey] = clamped;
-            }
+            NotePerformanceEdit();
+            if (isSeparateCoreFrequencyLimitEnabled)
+                UpdateCurrentFrequencyDraft(draft => draft with { EfficiencyMhz = clamped });
             OnPropertyChanged();
         }
     }
@@ -1921,29 +2063,53 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     /// </summary>
     public bool CanSeparateCoreFrequencyLimits => processorCoreClasses?.CanLimitSeparately == true;
 
+    /// <summary>Separate caps need a P-core value: "不限" is offered only as one cap for every core.</summary>
+    public bool CanToggleSeparateCoreFrequencyLimits =>
+        IsProcessorFrequencyLimitEnabled && selectedMaximumProcessorFrequencyMhz is not null;
+
     /// <summary>
-    /// Off by default: one cap covers every core, as before V1.0.8. Kept per profile as the
-    /// E-core value, which is 0 while the profile uses one cap.
+    /// Off by default: one cap covers every core, as before V1.0.8. Kept per profile, with its E-core value,
+    /// also while the cap or this choice is off.
     /// </summary>
     public bool IsSeparateCoreFrequencyLimitEnabled
     {
         get => isSeparateCoreFrequencyLimitEnabled;
         set
         {
-            var enabled = value && CanSeparateCoreFrequencyLimits;
+            var enabled = value && CanSeparateCoreFrequencyLimits && selectedMaximumProcessorFrequencyMhz is not null;
             if (isSeparateCoreFrequencyLimitEnabled == enabled) return;
             isSeparateCoreFrequencyLimitEnabled = enabled;
             if (enabled)
             {
-                // Start from the current cap, so turning this on changes nothing until a slider moves.
-                selectedMaximumEfficiencyCoreFrequencyMhz = selectedMaximumProcessorFrequencyMhz;
+                // The profile's own E-core value comes back. The first time it starts from the current cap, so
+                // turning this on changes nothing until a slider moves.
+                selectedMaximumEfficiencyCoreFrequencyMhz = FrequencyDraftFor(CurrentPowerLimitKey).EfficiencyMhz
+                    ?? selectedMaximumProcessorFrequencyMhz!.Value;
                 OnPropertyChanged(nameof(SelectedMaximumEfficiencyCoreFrequencyMhz));
             }
-            efficiencyFrequencyDraftsByProfile[CurrentPowerLimitKey] = enabled
-                ? selectedMaximumEfficiencyCoreFrequencyMhz
-                : 0;
+            UpdateCurrentFrequencyDraft(draft => draft with
+            {
+                Separate = enabled,
+                EfficiencyMhz = enabled ? selectedMaximumEfficiencyCoreFrequencyMhz : draft.EfficiencyMhz
+            });
             OnPropertyChanged();
+            // The P-core value is a cap here, so the notch can come and go without moving the slider.
+            OnPropertyChanged(nameof(ProcessorFrequencySliderMaximum));
         }
+    }
+
+    /// <summary>
+    /// Switched on at "不限": that sets no cap, so nothing is written and the Windows value stays as it is.
+    /// Only the choice is saved. False when there is something to apply.
+    /// </summary>
+    public bool SaveFrequencyLimitWithoutWriting()
+    {
+        if (!IsProcessorFrequencyLimitEnabled || selectedMaximumProcessorFrequencyMhz is not null) return false;
+        // A failed save changes nothing here either: there is still nothing to write. The switch stays on for now.
+        StatusMessage = SaveFrequencyChoice(CurrentPowerLimitKey)
+            ? "已打开频率限制，当前为“不限”，未写入任何设置；选择数值后才会生效。"
+            : "已打开频率限制，当前为“不限”，未写入任何设置；但设置保存失败，重启后不会保留。";
+        return true;
     }
 
     public string ProcessorFrequencyLimitStatusText
@@ -1954,6 +2120,57 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (processorFrequencyLimitStatusText == value) return;
             processorFrequencyLimitStatusText = value;
             OnPropertyChanged();
+        }
+    }
+
+    private const string FrequencyReadbackUpdatingText = "频率回读 · 正在更新";
+    private const string FrequencyReadbackUnconfirmedText = "频率回读 · 未确认";
+
+    private void ShowFrequencyReadback(ProcessorFrequencyLimitPolicy frequency)
+    {
+        frequencyReadbackOwed = false;
+        frequencyReadbackShown = true;
+        ProcessorFrequencyLimitStatusText = FormatFrequencyReadback(frequency);
+    }
+
+    /// <summary>
+    /// A switch changed the profile on screen: the value shown belongs to the one before. Before any value was
+    /// read, the start-up placeholder stays.
+    /// </summary>
+    private void OweFrequencyReadback()
+    {
+        if (frequencyLimitController is null || !frequencyReadbackShown) return;
+        frequencyReadbackOwed = true;
+        ProcessorFrequencyLimitStatusText = FrequencyReadbackUpdatingText;
+    }
+
+    // A check that ended without a read for the profile now on screen.
+    private void ShowFrequencyReadbackUnconfirmedIfOwed()
+    {
+        if (!frequencyReadbackOwed) return;
+        frequencyReadbackOwed = false;
+        ProcessorFrequencyLimitStatusText = FrequencyReadbackUnconfirmedText;
+    }
+
+    /// <summary>
+    /// After a switch or a check that read nothing for the profile now on screen: one plain read, or unconfirmed.
+    /// It only reads. A check still pending reads for itself.
+    /// </summary>
+    private async Task SettleFrequencyReadbackAsync()
+    {
+        if (!frequencyReadbackOwed || frequencyLimitController is null || isShuttingDown ||
+            pendingFrequencyObservation is not null) return;
+        var key = CurrentPowerLimitKey;
+        try
+        {
+            var frequency = await frequencyLimitController.ReadAsync(CancellationToken.None);
+            if (frequencyReadbackOwed && key == CurrentPowerLimitKey) ShowFrequencyReadback(frequency);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            if (!frequencyReadbackOwed || key != CurrentPowerLimitKey) return;
+            frequencyReadbackOwed = false;
+            ProcessorFrequencyLimitStatusText = FrequencyReadbackUnconfirmedText;
         }
     }
 
@@ -2240,8 +2457,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public void ApplyTelemetry(HardwareTelemetrySnapshot snapshot)
     {
-        var freshOemTemperature = oemCpuTemperatureAt is { } sampledAt &&
-            snapshot.CapturedAt - sampledAt <= TelemetryMaximumAge ? oemCpuTemperatureC : null;
+        RefreshAmdCurveReadinessIfSettingsOpen();
+        var oem = Volatile.Read(ref oemCpuTemperature);
+        double? freshOemTemperature = oem is not null &&
+            snapshot.CapturedAt - oem.At <= TelemetryMaximumAge ? oem.Celsius : null;
         var cpuTelemetry = snapshot.Devices.FirstOrDefault(device => device.Kind is DeviceKind.Cpu);
         // Sensors first, then the OEM service, then the firmware's thermal zone.
         var cpuPackageTemperature = cpuTelemetry?.TemperatureC;
@@ -2290,7 +2509,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var details = dedicatedMemoryDetails ?? defaultDetails;
             if (device.Usage == formatted.Usage && device.Temperature == temperature &&
                 device.Power == formatted.Power && device.Frequency == formatted.Frequency &&
-                device.Details == details) continue;
+                device.Voltage == formatted.Voltage && device.Details == details) continue;
 
             Devices[matchIndex] = device with
             {
@@ -2298,6 +2517,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 Temperature = temperature,
                 Power = formatted.Power,
                 Frequency = formatted.Frequency,
+                Voltage = formatted.Voltage,
                 Details = details
             };
         }
@@ -2313,10 +2533,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var device = Devices[index];
             if (deviceSampleTimes.TryGetValue((device.Kind, device.Model), out var lastSeen) &&
                 now - lastSeen <= TelemetryMaximumAge) continue;
-            var temperature = device.Kind == DeviceKind.Cpu && oemCpuTemperatureAt is { } oemAt &&
-                now - oemAt <= TelemetryMaximumAge && oemCpuTemperatureC is { } oemValue
-                    ? FormatTemperature(oemValue) : "N/A";
-            var expired = device with { Usage = "N/A", Temperature = temperature, Power = "N/A", Frequency = "N/A" };
+            var temperature = device.Kind == DeviceKind.Cpu && Volatile.Read(ref oemCpuTemperature) is { } oem &&
+                now - oem.At <= TelemetryMaximumAge
+                    ? FormatTemperature(oem.Celsius) : "N/A";
+            var expired = device with { Usage = "N/A", Temperature = temperature, Power = "N/A", Frequency = "N/A", Voltage = "" };
             if (expired != device) Devices[index] = expired;
         }
     }
@@ -2385,8 +2605,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             return;
         }
 
-        oemCpuTemperatureC = temperature;
-        oemCpuTemperatureAt = utcNow();
+        Volatile.Write(ref oemCpuTemperature, new OemTemperature(temperature, utcNow(), amdTimestamp()));
         if (!refreshDisplay) return;
 
         var match = Devices
@@ -2592,6 +2811,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public void ReportTelemetryUnavailable(string reason)
     {
+        RefreshAmdCurveReadinessIfSettingsOpen();
         ExpireTelemetry(utcNow());
         SetTelemetryStatus("只读传感器暂不可用 · 将自动重试");
     }
@@ -2626,7 +2846,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public void SelectCustomProfile(int profileIndex)
     {
-        if (profileIndex is < 1 or > 3)
+        if (profileIndex is < 1 or > PlatformModeSelection.CustomSlotCount)
         {
             return;
         }
@@ -2645,13 +2865,27 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public void ApplyCpuPowerLimitProfiles(IEnumerable<CpuPowerLimitProfile> profiles, bool preserveDrafts = false)
     {
         powerReadbacksByProfile.Clear();
-        if (!preserveDrafts) powerDraftsByProfile.Clear();
+        if (!preserveDrafts)
+        {
+            powerDraftsByProfile.Clear();
+            placeholderPl1.Clear();
+            placeholderPl2.Clear();
+        }
 
         void UpdateDraft(string key, CpuPowerLimitProfile profile)
         {
-            powerDraftsByProfile[key] = preserveDrafts && powerDraftsByProfile.TryGetValue(key, out var draft)
-                ? new(profile, draft.Pl1Watts, draft.Pl2Watts)
-                : CreatePowerDraft(profile);
+            // A placeholder gives way to the readback; a value the user set stays, while the pair stays in order.
+            var pl1Placeholder = placeholderPl1.Remove(key);
+            var pl2Placeholder = placeholderPl2.Remove(key);
+            var readback = CreatePowerDraft(profile);
+            if (!preserveDrafts || !powerDraftsByProfile.TryGetValue(key, out var draft))
+            {
+                powerDraftsByProfile[key] = readback;
+                return;
+            }
+            var pl1 = pl1Placeholder ? readback.Pl1Watts : draft.Pl1Watts;
+            var pl2 = pl2Placeholder ? readback.Pl2Watts : draft.Pl2Watts;
+            powerDraftsByProfile[key] = pl1 <= pl2 ? new(profile, pl1, pl2) : readback;
         }
 
         foreach (var profile in profiles)
@@ -2665,7 +2899,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             }
         }
 
-        if (!preserveDrafts) LoadSavedPerformanceProfiles(applicationSettings.PerformanceProfiles);
+        if (!preserveDrafts) LoadSavedPerformanceProfiles(applicationSettings);
 
         RefreshPerformanceProperties();
         if (!preserveDrafts) StatusMessage = powerReadbacksByProfile.Count == 0
@@ -2683,6 +2917,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
 
         powerDraftsByProfile[key] = CreatePowerDraft(readback);
+        ClearPowerPlaceholder(key);
         RefreshPerformanceProperties();
         StatusMessage = "已恢复当前档位 OEM 功耗读取值 · 未写入硬件";
     }
@@ -2718,13 +2953,19 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             }
 
             var draft = GetCurrentPowerDraft();
-            if (CanEditPowerLimits &&
-                applicationSettings.PerformanceProfiles?.ContainsKey(CurrentPowerLimitKey) != true &&
-                (CanEditDirectPowerLimits || draft.Readback is null))
+            // A profile saved with a placeholder has no PL of its own saved, but its Boost is.
+            var savedProfile = applicationSettings.PerformanceProfiles?.GetValueOrDefault(CurrentPowerLimitKey);
+            // The PL in effect is the profile's own only while the machine is in it: a profile only picked on screen
+            // gets none of another profile's.
+            if (CanEditPowerLimits && savedProfile is not { PowerLimitsPlaceholder: false } &&
+                (CanEditDirectPowerLimits || draft.Readback is null) &&
+                (confirmedPlatformSelection is not { } inEffect || SameProfile(inEffect, selection)))
             {
                 draft.Pl1Watts = cpu.Pl1Watts;
                 draft.Pl2Watts = cpu.Pl2Watts;
-                boostDraftsByProfile[CurrentPowerLimitKey] = boost.AcMode;
+                // The PL in effect is this profile's own, read from the hardware: no longer a placeholder.
+                ClearPowerPlaceholder(CurrentPowerLimitKey);
+                if (savedProfile is null) boostDraftsByProfile[CurrentPowerLimitKey] = boost.AcMode;
             }
             selectedProcessorBoostMode = boostDraftsByProfile.TryGetValue(CurrentPowerLimitKey, out var draftBoost)
                 ? draftBoost
@@ -2737,7 +2978,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 // A live Windows value may have been written by an OEM service or an older
                 // RevoHelper build. It is hardware evidence only, never implicit user intent.
                 // Only a saved RevoHelper profile or an explicit toggle edit may enable it.
-                ProcessorFrequencyLimitStatusText = FormatFrequencyReadback(frequency);
+                ShowFrequencyReadback(frequency);
             }
             StatusMessage = CanEditOemPowerLimits
                 ? "已读取 Custom 的 GCU PL 配置、Boost 与频率策略"
@@ -2757,20 +2998,101 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public async Task ApplyPerformancePolicyAsync(
         CancellationToken cancellationToken, bool userRequestedFrequencyDisable = false)
     {
+        // Not queued behind an AMD curve request, which keeps the gate until the driver returns.
+        if (isAmdCurveBusy)
+        {
+            StatusMessage = "AMD 曲线操作还在进行，性能设置未应用。请稍后再试。";
+            return;
+        }
         var selection = CurrentPlatformSelection();
         var revision = Volatile.Read(ref platformObservationRevision);
         await performanceTransitionGate.WaitAsync(cancellationToken);
+        PerformanceApplyTrail? trail;
         try
         {
             // An editor event captured before a mode change must never reselect its old mode.
             if (isShuttingDown || selection != CurrentPlatformSelection() ||
                 revision != Volatile.Read(ref platformObservationRevision)) return;
-            await ApplyPerformancePolicyCoreAsync(cancellationToken, userRequestedFrequencyDisable);
+            trail = await ApplyPerformancePolicyCoreAsync(cancellationToken, userRequestedFrequencyDisable);
         }
         finally { performanceTransitionGate.Release(); }
+        if (trail is not null) await FollowProfileChangedDuringApplyAsync(trail, cancellationToken);
     }
 
-    private async Task ApplyPerformancePolicyCoreAsync(
+    /// <summary>
+    /// What one performance apply leaves for the check after the gate, in its own result so a later apply cannot
+    /// change it: how many reports had been set aside when its reads began, how many when it confirmed its profile,
+    /// and, when it refused to write, what its read of the mode found and how many reports there were by then.
+    /// </summary>
+    private sealed record PerformanceApplyTrail(long ReadsFrom)
+    {
+        public long? ConfirmedAt { get; init; }
+        public PlatformModeSelection? RefusedAt { get; init; }
+        public long RefusedSetAside { get; init; }
+    }
+
+    /// <summary>
+    /// A switch made elsewhere is followed like any other report: one the apply found before it wrote anything, whose
+    /// report may not have come yet, or another profile reported after the apply confirmed its own. Checked like the
+    /// end of a click: a report during the read makes a read of another profile out of date, and a click or an
+    /// observation meanwhile takes over.
+    /// </summary>
+    private async Task FollowProfileChangedDuringApplyAsync(PerformanceApplyTrail trail, CancellationToken cancellationToken)
+    {
+        if (isShuttingDown || platformModeController is null) return;
+        var confirmed = confirmedPlatformSelection;
+        // A report from before the apply's final readback confirmed its profile is older than that readback. An apply
+        // that confirmed none may have switched and rolled back itself: every report since its reads began counts.
+        var since = trail.ConfirmedAt ?? trail.ReadsFrom;
+        if (trail.RefusedAt is null && !(confirmed is not null && SetAsideOtherSince(since, confirmed))) return;
+        var observed = Volatile.Read(ref platformObservationRevision);
+        var reports = Interlocked.Read(ref platformReportRevision);
+        var clicks = Volatile.Read(ref platformRequestRevision);
+        var live = await ReadPlatformModeWithinAsync(TimeSpan.FromSeconds(2));
+        if (live is null && reports == Interlocked.Read(ref platformReportRevision))
+            live = trail.RefusedAt is { } found ? FollowedAfterRefusal(trail, found, confirmed)
+                : trail.ConfirmedAt is { } confirmedAt && confirmed is not null ? LatestSetAsideOtherThan(confirmedAt, confirmed)
+                // Failed without confirming a profile: a report may be from its own attempt or rollback, so none is
+                // followed without a read.
+                : null;
+        if (isShuttingDown || clicks != Volatile.Read(ref platformRequestRevision) ||
+            observed != Volatile.Read(ref platformObservationRevision)) return;
+        if (live is null)
+        {
+            // A report that came meanwhile is observed on its own. Without one nothing tells which profile holds now:
+            // the confirmed one stays, its check stays owed, and no cap is written on an old read.
+            if (reports != Interlocked.Read(ref platformReportRevision)) return;
+            OweFrequencyCheck(confirmedPlatformSelection);
+            StatusMessage = trail.RefusedAt is not null
+                ? $"{ChangedElsewhereBeforeApplyMessage} · {OtherProfileUnreadableMessage}"
+                : OtherProfileUnreadableMessage;
+            return;
+        }
+        // A report during the read is newer than it, unless the read found the confirmed profile anyway.
+        if (live != confirmedPlatformSelection && reports != Interlocked.Read(ref platformReportRevision)) return;
+        if (await ObservePlatformModeAsync(live, cancellationToken) && trail.RefusedAt is not null && !isShuttingDown &&
+            clicks == Volatile.Read(ref platformRequestRevision))
+            StatusMessage = ChangedElsewhereBeforeApplyMessage;
+    }
+
+    /// <summary>
+    /// The profile a refused apply follows when the mode cannot be read again, or null when the evidence is split.
+    /// Reports after the refusal are newer than the read it refused on: the latest stands, unless it echoes the
+    /// confirmed profile after another was reported. Without one, the read stands only if no report since the reads
+    /// began named another profile: such a report may be older or newer than the read.
+    /// </summary>
+    private PlatformModeSelection? FollowedAfterRefusal(
+        PerformanceApplyTrail trail, PlatformModeSelection found, PlatformModeSelection? confirmed)
+    {
+        if (SetAsideSince(trail.RefusedSetAside) is { } newer)
+            return confirmed is not null && SameProfile(newer, confirmed) && SetAsideOtherSince(trail.RefusedSetAside, confirmed)
+                ? null
+                : newer;
+        return SetAsideOtherSince(trail.ReadsFrom, found) ? null : found;
+    }
+
+    /// <returns>What the apply leaves for the check after the gate; null when it reached no hardware.</returns>
+    private async Task<PerformanceApplyTrail?> ApplyPerformancePolicyCoreAsync(
         CancellationToken cancellationToken, bool userRequestedFrequencyDisable = false)
     {
         var selection = CurrentPlatformSelection();
@@ -2780,7 +3102,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         if (!await Experiments.PauseForManualControlAsync())
         {
             if (IsCurrentTarget()) StatusMessage = ManualControlBlockedMessage;
-            return;
+            return null;
         }
         if (IsCurrentTarget() && userRequestedFrequencyDisable &&
             !IsProcessorFrequencyLimitEnabled && frequencyLimitController is not null)
@@ -2791,43 +3113,110 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (!prepared.Succeeded)
             {
                 if (IsCurrentTarget()) StatusMessage = prepared.Reason;
-                return;
+                return null;
             }
         }
         if (!IsCurrentTarget() || !IsPerformanceApplyEnabled || scheduleController is null)
         {
-            return;
+            return null;
         }
 
         Interlocked.Increment(ref platformObservationRevision);
 
         isApplyingPerformancePolicy = true;
         RefreshPerformanceProperties();
+        PerformanceApplyTrail? trail = null;
         try
         {
+            var powerKey = CurrentPowerLimitKey;
+            var powerDraft = GetPowerDraft(powerKey);
+            var setAsideAtApply = Interlocked.Read(ref setAsideReportRevision);
+            var confirmedAtApply = confirmedPlatformSelection;
+            // One of PL1/PL2 set alone: the scheduler completes the other for this write only, or PL is not written.
+            // The draft takes it once it is written and read back.
+            var (powerSkipped, completePair) = CanEditPowerLimits
+                ? PowerPairCompletion(powerKey, powerDraft, selection, confirmedAtApply)
+                : (null, null);
+            CpuPolicy? completedPair = null;
             var schedule = CreateSchedule(selection) with
             {
-                Cpu = CanEditPowerLimits
-                    ? new CpuPolicy(SelectedPl1Watts, SelectedPl2Watts, null)
-                    : null,
+                // A placeholder is not this profile's PL: the official one stays, unless the pair is completed.
+                Cpu = !CanEditPowerLimits || (IsPowerPlaceholder(powerKey) && completePair is null)
+                    ? null
+                    : new CpuPolicy(powerDraft.Pl1Watts, powerDraft.Pl2Watts, null),
                 Boost = new ProcessorBoostPolicy(
                     SelectedProcessorBoostMode, SelectedProcessorBoostMode)
             };
+            // The edit was made against the profile last confirmed; a slot picked here only on screen is switched
+            // to as before. A profile switched elsewhere since, found before the first write or reported meanwhile,
+            // is not switched back: nothing is written, and that profile is followed once the gate is free. Unknown
+            // before a first confirmation, as before. This runs inside the scheduler, possibly off the UI thread, so
+            // it only reads and keeps what it found.
+            PlatformModeSelection? refusedAt = null;
+            long refusedSetAside = 0;
             var result = await scheduleController.ApplyAsync(
-                schedule, platformAlreadySelected: true, cancellationToken);
+                schedule, platformAlreadySelected: true, cancellationToken,
+                admitFirstWrite: found =>
+                {
+                    var admitted = confirmedAtApply is not { } known ||
+                        (SameProfile(found, known) && !SetAsideOtherSince(setAsideAtApply, known));
+                    if (!admitted)
+                    {
+                        refusedSetAside = Interlocked.Read(ref setAsideReportRevision);
+                        refusedAt = found;
+                    }
+                    return admitted;
+                },
+                completeCpu: completePair is null ? null : live => completedPair = completePair(live));
+            trail = new(setAsideAtApply) { RefusedAt = refusedAt, RefusedSetAside = refusedSetAside };
             if (!result.Succeeded)
             {
-                if (IsCurrentTarget()) StatusMessage = result.Reason;
-                return;
+                if (IsCurrentTarget())
+                    StatusMessage = refusedAt is not null ? ChangedElsewhereBeforeApplyMessage : result.Reason;
+                return trail;
             }
 
-            ConfirmPlatformSelection(result.Readback?.Platform ?? selection);
-            if (!IsCurrentTarget()) return;
+            var applied = result.Readback?.Platform ?? selection;
+            ConfirmPlatformSelection(applied);
+            trail = trail with { ConfirmedAt = Interlocked.Read(ref confirmationSetAsideCount) };
+            if (!IsCurrentTarget()) return trail;
             UpdatePerformanceReadback(result.Readback);
-            SavePerformanceProfile(selection);
-            var verification = await VerifyPerformancePolicyStabilityAsync(
-                result.Readback!, cancellationToken);
-            if (IsCurrentTarget()) StatusMessage = verification;
+            // Written to this profile and read back, as the scheduler confirms every PL it writes: the completed value
+            // is now the profile's own.
+            if (completedPair is not null)
+            {
+                AdoptCompletedPowerPair(powerKey, completedPair);
+                powerSkipped = null;
+            }
+            var saved = SavePerformanceProfile(selection);
+            bool frequencyHeld;
+            bool held;
+            string verification;
+            try
+            {
+                (frequencyHeld, held, verification) = await VerifyPerformancePolicyStabilityAsync(
+                    result.Readback!, cancellationToken);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // The mode is already confirmed, so a failed read leaves its frequency check owed.
+                (frequencyHeld, held, verification) = (false, false, $"性能策略应用异常 · {exception.Message}");
+            }
+            // PL and Boost hold, but the cap this app set is still in place: the next check of this mode retries it.
+            if (result.FrequencyReleaseFailure is { } releaseFailure && frequencyHeld)
+                (frequencyHeld, held, verification) =
+                    (false, false, $"其余设置已应用并回读，但撤销本程序设置的频率上限失败：{releaseFailure}");
+            // The frequency overwritten after its own readback: the next report of this mode checks it
+            // again. A frequency that held settles a check owed for this mode; PL and Boost owe none.
+            if (!frequencyHeld) OweFrequencyCheck(applied);
+            else if (frequencyRetryOwed == applied) frequencyRetryOwed = null;
+            // The hardware check comes first and is said as it is, then PL left out. A failed save is said alone when
+            // everything held, and in front of the rest otherwise, so neither hides the other.
+            var outcome = held ? powerSkipped ?? verification : verification;
+            if (IsCurrentTarget())
+                StatusMessage = saved ? outcome
+                    : held && powerSkipped is null ? PerformanceSaveFailedMessage
+                    : $"{SettingsNotSavedPrefix} · {outcome}";
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -2838,13 +3227,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             isApplyingPerformancePolicy = false;
             RefreshPerformanceProperties();
         }
+        return trail;
     }
 
-    public void OpenPerformance()
-    {
-        ActiveDrawer = HomeDrawer.Performance;
-        StatusMessage = "性能调整面板已展开";
-    }
+    public void OpenPerformance() => ActiveDrawer = HomeDrawer.Performance;
 
     public async Task OpenPerformanceAsync(CancellationToken cancellationToken)
     {
@@ -3192,16 +3578,154 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             return;
         }
 
+        await ReadKeyboardControlsAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// For the one look after a settle (ShowsObserved): switches changed in the official console or by a hotkey
+    /// meanwhile show as they are now. Only while the key drawer shows them, and never across a switch write.
+    /// </summary>
+    public Task RefreshKeyboardControlsIfOpenAsync() =>
+        ActiveDrawer == HomeDrawer.Keyboard && quickControlsController is not null && keyboardControlWrites == 0
+            ? ReadKeyboardControlsAsync(CancellationToken.None)
+            : Task.CompletedTask;
+
+    private async Task ReadKeyboardControlsAsync(CancellationToken cancellationToken)
+    {
+        if (quickControlsController is not { } controller) return;
+        // A write that starts while this read is out has the last word in the status line too.
+        var generation = keyboardControlWriteGeneration;
+        // A status or write naming a switch while this read is out is newer than what the read brings back.
+        var since = keyFieldSequence;
         var failures = new List<string>();
         var readAny = await ReadQuickControlPartAsync("按键状态",
-            () => quickControlsController.ReadShortcutsAsync(cancellationToken), ApplyShortcuts, failures, cancellationToken);
+            () => controller.ReadShortcutsAsync(cancellationToken), state => ApplyShortcuts(state, since), failures,
+            cancellationToken);
         readAny |= await ReadQuickControlPartAsync("设备开关状态",
-            () => quickControlsController.ReadSystemTogglesAsync(cancellationToken), ApplySystemToggles, failures, cancellationToken);
+            () => controller.ReadSystemTogglesAsync(cancellationToken), state => ApplySystemToggles(state, since),
+            failures, cancellationToken);
         readAny |= await ReadQuickControlPartAsync("键盘灯光状态",
-            () => quickControlsController.ReadKeyboardLightingAsync(cancellationToken), ApplyKeyboardLighting, failures, cancellationToken);
+            () => controller.ReadKeyboardLightingAsync(cancellationToken), ApplyKeyboardLighting, failures, cancellationToken);
+        if (generation != keyboardControlWriteGeneration || keyboardControlWrites > 0) return;
         KeyboardControlsStatusText = failures.Count == 0
             ? "Windows 通用开关与官方按键状态已读取。"
             : (readAny ? "部分状态读取失败，已保留已确认状态：" : "按键与设备状态读取失败：") + string.Join("；", failures);
+    }
+
+    /// <summary>
+    /// A key or device switch status the service sent, whatever asked for it: each switch it names shows as it
+    /// is now and as supported, the others stay as they were.
+    /// </summary>
+    public void ApplyKeyControlsUpdate(SystemToggleState? toggles, ShortcutState? shortcuts)
+    {
+        if (toggles?.WifiEnabled is not null) MarkKeyFieldChanged(SystemToggleControl.Wifi);
+        if (toggles?.BluetoothEnabled is not null) MarkKeyFieldChanged(SystemToggleControl.Bluetooth);
+        if (toggles?.TouchpadEnabled is not null) MarkKeyFieldChanged(SystemToggleControl.Touchpad);
+        if (toggles?.WebcamEnabled is not null) MarkKeyFieldChanged(SystemToggleControl.Webcam);
+        if (toggles?.CopilotKeyEnabled is not null) MarkKeyFieldChanged(SystemToggleControl.CopilotKey);
+        if (shortcuts?.WinKeyEnabled is not null) MarkKeyFieldChanged(ShortcutControl.WinKey);
+        if (shortcuts?.FnKeyEnabled is not null) MarkKeyFieldChanged(ShortcutControl.FnKey);
+        if (shortcuts?.OsdEnabled is not null) MarkKeyFieldChanged(ShortcutControl.Osd);
+        ApplySystemToggles(toggles, since: null);
+        ApplyShortcuts(shortcuts, since: null);
+    }
+
+    private void MarkKeyFieldChanged(Enum control) => keyFieldChangedAt[control] = ++keyFieldSequence;
+
+    // Nothing newer has named the switch since the read that brought this state went out (null: a status the
+    // service sent, which is the newest word itself).
+    private bool NothingNewerSince(Enum control, long? since) =>
+        since is not { } start || !keyFieldChangedAt.TryGetValue(control, out var changed) || changed <= start;
+
+    private int BeginKeyboardControlWrite(Enum control, bool target)
+    {
+        keyboardControlWrites++;
+        var write = ++keyboardControlWriteGeneration;
+        keyControlTargets[control] = new(target, write, null);
+        MarkKeyFieldChanged(control);
+        return write;
+    }
+
+    // A confirmed write settles on its target; any other end lets the switch show what is read again. A different
+    // state kept off the switch while the write was out is looked at again: once the write has settled, or at once
+    // when nothing holds the switch any more.
+    private void EndKeyboardControlWrite(Enum control, int write, bool? confirmed)
+    {
+        keyboardControlWrites--;
+        if (!keyControlTargets.TryGetValue(control, out var target) || target.Write != write) return;
+        if (confirmed is { } value)
+        {
+            var settlesAt = utcNow() + KeyControlSettleTime;
+            keyControlTargets[control] = target with { Value = value, SettlesAt = settlesAt };
+            if (target.HidDifferentState) ScheduleKeyControlRecheck(settlesAt);
+            return;
+        }
+        keyControlTargets.Remove(control);
+        if (target.HidDifferentState) ScheduleKeyControlRecheck(utcNow());
+    }
+
+    // Lets the switch show what is read again. True when the write had kept a different state off it meanwhile.
+    private bool ReleaseKeyControlTarget(Enum control, int write)
+    {
+        if (!keyControlTargets.TryGetValue(control, out var target) || target.Write != write) return false;
+        keyControlTargets.Remove(control);
+        return target.HidDifferentState;
+    }
+
+    // Writes to one switch go out one after another, so each reads the state the one before it left; writes to
+    // different switches do not wait for each other.
+    private SemaphoreSlim KeyControlWriteGate(Enum control) =>
+        keyControlWriteGates.TryGetValue(control, out var gate) ? gate : keyControlWriteGates[control] = new(1, 1);
+
+    // Only the latest click on a switch decides what it shows.
+    private bool NoNewerKeyControlWrite(Enum control, int write) =>
+        !keyControlTargets.TryGetValue(control, out var target) || target.Write <= write;
+
+    // Whether a switch may show this state read or pushed now. A write of its own that is out or still settling
+    // keeps a different state off it: that state is older than the write, a packet already queued or a radio
+    // still on its way. One kept off is looked at again once the settle is over, in case the switch really
+    // changed back meanwhile; one that came while the write was still out waits for the write to end first.
+    private bool ShowsObserved(Enum control, bool observed)
+    {
+        if (!keyControlTargets.TryGetValue(control, out var target)) return true;
+        if (target.SettlesAt is { } settlesAt && utcNow() >= settlesAt)
+        {
+            keyControlTargets.Remove(control);
+            return true;
+        }
+        if (observed == target.Value) return true;
+        if (target.SettlesAt is { } settling) ScheduleKeyControlRecheck(settling);
+        else keyControlTargets[control] = target with { HidDifferentState = true };
+        return false;
+    }
+
+    // Whether a switch may show this state: nothing newer has named it since the read that brought it went out,
+    // and no write of its own decides it for now.
+    private bool ShowsObserved(Enum control, bool observed, long? since) =>
+        NothingNewerSince(control, since) && ShowsObserved(control, observed);
+
+    // One look covers every switch that has settled by then.
+    private void ScheduleKeyControlRecheck(DateTimeOffset settlesAt)
+    {
+        if (keyControlRecheckAt is { } due && due >= settlesAt) return;
+        keyControlRecheckAt = settlesAt;
+        _ = RecheckKeyControlsAsync(settlesAt);
+    }
+
+    private async Task RecheckKeyControlsAsync(DateTimeOffset settlesAt)
+    {
+        var wait = settlesAt - utcNow();
+        await verificationDelay((wait > TimeSpan.Zero ? wait : TimeSpan.Zero) + TimeSpan.FromMilliseconds(100),
+            CancellationToken.None);
+        if (keyControlRecheckAt != settlesAt) return;
+        keyControlRecheckAt = null;
+        // A write still out answers for its own switch only, so the look waits for it rather than lapse.
+        if (keyboardControlWrites > 0)
+        {
+            ScheduleKeyControlRecheck(utcNow() + TimeSpan.FromSeconds(1));
+            return;
+        }
+        await RefreshKeyboardControlsIfOpenAsync();
     }
 
     private static async Task<bool> ReadQuickControlPartAsync<T>(
@@ -3247,33 +3771,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public async Task OpenLiquidCoolingAsync(CancellationToken cancellationToken)
     {
         ActiveDrawer = HomeDrawer.LiquidCooling;
-        if (quickControlsController is null)
-        {
-            LiquidCoolingStatusText = "官方快捷控制通道未接入。";
-            return;
-        }
-
-        await liquidCoolingOperationGate.WaitAsync(cancellationToken);
-        IsLiquidCoolingBusy = true;
-        try
-        {
-            var revision = liquidCoolingSelectionRevision;
-            var state = await quickControlsController.ReadLiquidCoolingAsync(cancellationToken);
-            if (revision != liquidCoolingSelectionRevision || isShuttingDown) return;
-            ApplyLiquidCooling(state);
-            LiquidCoolingStatusText = IsLiquidCoolingConnected
-                ? "水冷已连接，已读取风扇、水泵与散热策略状态。"
-                : "未检测到连接的官方水冷设备。";
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            LiquidCoolingStatusText = $"读取水冷状态失败：{exception.Message}";
-        }
-        finally
-        {
-            IsLiquidCoolingBusy = false;
-            liquidCoolingOperationGate.Release();
-        }
+        if (quickControlsController is null) { LiquidCoolingStatusText = "官方快捷控制通道未接入。"; return; }
+        await CheckLiquidCoolingAsync("drawer", connectSavedDevice: false, cancellationToken);
     }
 
     public async Task RefreshLiquidCoolingStatusAsync(CancellationToken cancellationToken)
@@ -3285,72 +3784,24 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             var revision = liquidCoolingSelectionRevision;
             var state = await quickControlsController.ReadLiquidCoolingAsync(cancellationToken);
-            if (revision == liquidCoolingSelectionRevision && !isShuttingDown) ApplyLiquidCooling(state);
+            if (IsCurrentCoolerRequest(revision))
+                await ReconcileLiquidCoolingAsync(state, "periodic", false, revision, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            MarkLiquidCoolingReadUnavailable();
             StatusMessage = $"水冷状态刷新失败：{exception.Message}";
         }
         finally
         {
             isRefreshingLiquidCoolingStatus = false;
-            liquidCoolingOperationGate.Release();
-        }
-    }
-
-    public async Task<ControlResult> TryAutoConnectLiquidCoolingAsync(CancellationToken cancellationToken)
-    {
-        if (!IsLiquidCoolingAutoConnectEnabled)
-            return ControlResult.Rejected("水冷自动连接已关闭。");
-        if (quickControlsController is null)
-            return ControlResult.Rejected("官方水冷控制通道未接入。");
-        if (isShuttingDown || liquidCoolingStartupAutoConnectSuppressed || isAutoConnectingLiquidCooling || IsLiquidCoolingPriming)
-            return ControlResult.Rejected("水冷自动连接当前不可执行。");
-
-        var revision = liquidCoolingSelectionRevision;
-        await liquidCoolingOperationGate.WaitAsync(cancellationToken);
-        isAutoConnectingLiquidCooling = true;
-        using var connecting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, liquidCoolingLifetime.Token);
-        liquidCoolingConnectCancellation = connecting;
-        IsLiquidCoolingBusy = true;
-        try
-        {
-            if (isShuttingDown || revision != liquidCoolingSelectionRevision)
-                return ControlResult.Rejected("水冷自动连接已取消。");
-            var connector = new LiquidCoolingAutoConnector(
-                quickControlsController.ReadLiquidCoolingAsync,
-                quickControlsController.ConnectLiquidCoolingAsync,
-                verificationDelay);
-            var result = await connector.TryConnectAsync(connecting.Token);
-            if (revision != liquidCoolingSelectionRevision) return ControlResult.Rejected("水冷自动连接已取消。");
-            LiquidCoolingStatusText = result.Succeeded
-                ? $"自动连接：{result.Reason}"
-                : result.Reason;
-
-            if (result.Succeeded)
-            {
-                var state = await quickControlsController.ReadLiquidCoolingAsync(connecting.Token);
-                if (revision == liquidCoolingSelectionRevision && !isShuttingDown) RememberLiquidCoolingConnection(state);
-            }
-
-            return result;
-        }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-        { return ControlResult.Rejected("水冷自动连接已取消。"); }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            var result = ControlResult.Rejected($"水冷自动连接失败：{exception.Message}");
-            LiquidCoolingStatusText = result.Reason;
-            return result;
-        }
-        finally
-        {
             IsLiquidCoolingBusy = false;
-            isAutoConnectingLiquidCooling = false;
-            if (ReferenceEquals(liquidCoolingConnectCancellation, connecting)) liquidCoolingConnectCancellation = null;
             liquidCoolingOperationGate.Release();
         }
     }
+
+    public Task<ControlResult> TryAutoConnectLiquidCoolingAsync(CancellationToken cancellationToken, string source = "startup") =>
+        CheckLiquidCoolingAsync(source, connectSavedDevice: true, cancellationToken);
 
     public async Task ScanLiquidCoolingDevicesAsync(CancellationToken cancellationToken)
     {
@@ -3363,10 +3814,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             if (isShuttingDown) return;
             var scanned = await quickControlsController.ScanLiquidCoolingDevicesAsync(cancellationToken);
-            ApplyLiquidCooling(scanned);
+            var revision = liquidCoolingSelectionRevision;
+            await ReadCoolingLinkAsync(scanned, "scan", revision, cancellationToken);
+            if (!IsCurrentCoolerRequest(revision)) return;
             LiquidCoolingStatusText = LiquidCoolingDevices.Count == 0
                 ? "暂未发现兼容水冷；请确认水冷已通电并靠近电脑，然后重新扫描。"
-                : scanned?.Connected == true ? "水冷已连接，已读取设备状态。"
+                : scanned?.Connected == true ? LiquidCoolingConnectionStatusText
                 : scanned?.Devices.Count == 0 ? "GCU 已记住此设备，但扫描列表暂为空；可以点击连接重试。"
                 : $"发现 {LiquidCoolingDevices.Count} 个兼容水冷设备，请选择后连接。";
         }
@@ -3383,52 +3836,117 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public async Task ConnectLiquidCoolingAsync(CancellationToken cancellationToken)
     {
-        if (quickControlsController is null || isShuttingDown || string.IsNullOrWhiteSpace(SelectedLiquidCoolingDeviceId)) return;
+        if (quickControlsController is null || isShuttingDown || !CanConnectLiquidCooling ||
+            SelectedLiquidCoolingDeviceId is not { Length: > 0 } device) return;
         CancelLiquidCoolingRecovery();
-        var device = SelectedLiquidCoolingDeviceId;
+        liquidCoolingManuallyDisconnected = false;
         var revision = liquidCoolingSelectionRevision;
         await liquidCoolingOperationGate.WaitAsync(cancellationToken);
-        using var connecting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, liquidCoolingLifetime.Token);
-        liquidCoolingConnectCancellation = connecting;
         IsLiquidCoolingBusy = true;
         try
         {
-            if (isShuttingDown || revision != liquidCoolingSelectionRevision) return;
-            var selection = await quickControlsController.SelectLiquidCoolingDeviceAsync(device, connecting.Token);
-            if (!selection.Succeeded)
+            if (!IsCurrentCoolerRequest(revision)) return;
+            if (!SameCooler(device, lastLiquidCoolingState?.SelectedDeviceId))
             {
-                LiquidCoolingStatusText = selection.Reason;
-                return;
+                var selection = await quickControlsController.SelectLiquidCoolingDeviceAsync(device, cancellationToken);
+                if (!IsCurrentCoolerRequest(revision)) return;
+                if (!selection.Succeeded) { LiquidCoolingStatusText = selection.Reason; return; }
             }
-            if (revision != liquidCoolingSelectionRevision) return;
             liquidCoolingSelectionDraft = false;
-            var result = await quickControlsController.ConnectLiquidCoolingAsync(connecting.Token);
-            if (revision != liquidCoolingSelectionRevision) return;
-            LiquidCoolingStatusText = result.Reason;
-            StatusMessage = result.Reason;
-            if (result.Succeeded)
-            {
-                var state = await quickControlsController.ReadLiquidCoolingAsync(connecting.Token);
-                if (revision == liquidCoolingSelectionRevision && !isShuttingDown) RememberLiquidCoolingConnection(state);
-            }
+            liquidCoolingStartupAutoConnectSuppressed = false;
+            if (liquidCoolingGcuConnected == true && windowsLiquidCoolingConnected == false)
+                attemptedStaleCooler = device;
+            var result = await ConnectSelectedCoolerAsync(device, true, revision, cancellationToken);
+            if (!IsCurrentCoolerRequest(revision)) return;
+            LiquidCoolingStatusText = StatusMessage = result.Reason;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (IsCurrentCoolerRequest(revision)) LiquidCoolingStatusText = "连接过程被中断，请检查水冷状态。";
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LiquidCoolingStatusText = $"连接水冷失败：{exception.Message}";
+            if (IsCurrentCoolerRequest(revision)) LiquidCoolingStatusText = $"连接水冷失败：{exception.Message}";
         }
         finally
         {
             IsLiquidCoolingBusy = false;
-            if (ReferenceEquals(liquidCoolingConnectCancellation, connecting)) liquidCoolingConnectCancellation = null;
             liquidCoolingOperationGate.Release();
         }
     }
 
-    public Task DisconnectLiquidCoolingAsync(CancellationToken cancellationToken) =>
-        RunLiquidCoolingActionAsync(
-            controller => controller.DisconnectLiquidCoolingAsync(cancellationToken),
-            "断开水冷失败", cancellationToken);
+    public async Task DisconnectLiquidCoolingAsync(CancellationToken cancellationToken)
+    {
+        if (quickControlsController is null || isShuttingDown) return;
+        // A user's disconnect keeps automatic connection off until the user connects again, and nothing connects
+        // automatically while it runs. One that plainly did not happen puts back exactly what was there before.
+        var device = lastLiquidCoolingState?.SelectedDeviceId;
+        var (manualBefore, suppressedBefore, pausedBefore) =
+            (liquidCoolingManuallyDisconnected, liquidCoolingStartupAutoConnectSuppressed, pausedCooler);
+        var reconnectBefore = liquidCoolingReconnect.Capture();
+        liquidCoolingManuallyDisconnected = true;
+        CancelLiquidCoolingRecovery();
+        await liquidCoolingOperationGate.WaitAsync(cancellationToken);
+        IsLiquidCoolingBusy = true;
+        try
+        {
+            if (isShuttingDown) return;
+            ControlResult result;
+            try { result = await quickControlsController.DisconnectLiquidCoolingAsync(cancellationToken); }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            { result = ControlResult.Rejected($"断开水冷失败：{exception.Message}"); }
+            var revision = liquidCoolingSelectionRevision;
+            // Evidence is a plain answer about this cooler, or a plain disconnect that names no cooler.
+            bool AboutThisCooler(LiquidCoolingState? candidate) => candidate is { HasConnectionReadback: true } &&
+                (SameCooler(candidate.SelectedDeviceId, device) ||
+                 !candidate.Connected && string.IsNullOrWhiteSpace(candidate.SelectedDeviceId));
+            // A confirmed disconnect, or one refused before it was sent, is read once. Otherwise it is read, and only
+            // read, a few times until the GCU says plainly whether this cooler is still connected.
+            LiquidCoolingState? state = null;
+            for (var attempt = 0; attempt < (result.Succeeded || result.NoCommandIssued ? 1 : 3); attempt++)
+            {
+                if (attempt > 0) await verificationDelay(TimeSpan.FromMilliseconds(400), cancellationToken);
+                try { state = await quickControlsController.ReadLiquidCoolingAsync(cancellationToken); }
+                catch (Exception exception) when (exception is not OperationCanceledException) { state = null; }
+                if (AboutThisCooler(state)) break;
+            }
+            await ReadCoolingLinkAsync(state, "manual action", revision, cancellationToken);
+            if (!IsCurrentCoolerRequest(revision)) return;
+            if (result.Succeeded)
+            {
+                LiquidCoolingStatusText = StatusMessage = result.Reason;
+                return;
+            }
+            var evidence = AboutThisCooler(state);
+            diagnostic?.Invoke("water-link", "manual disconnect " +
+                (result.NoCommandIssued ? "refused before sending" : "not confirmed") + "; GCU=" +
+                (evidence ? state!.Connected.ToString() : "unknown") + "; Windows=" +
+                (windowsLiquidCoolingConnected?.ToString() ?? "unknown"));
+            if (evidence && !state!.Connected)
+                LiquidCoolingStatusText = StatusMessage = "水冷已断开。";
+            // A disconnect refused before it was sent changed nothing. Otherwise the cooler is still connected only
+            // when the GCU and Windows both say so for it; an unknown leaves automatic connection paused.
+            else if (result.NoCommandIssued || evidence && state!.Connected && windowsLiquidCoolingConnected == true)
+            {
+                liquidCoolingManuallyDisconnected = manualBefore;
+                liquidCoolingStartupAutoConnectSuppressed = suppressedBefore;
+                pausedCooler = pausedBefore;
+                // Automatic reconnection gets back what it held before the click, then takes in the reply read
+                // after it like any other. A reply that says nothing about the link leaves it as it was.
+                liquidCoolingReconnect.Restore(reconnectBefore);
+                if (state is not null && (!state.Connected || windowsLiquidCoolingConnected != false))
+                    liquidCoolingReconnect.Observe(state);
+                LiquidCoolingStatusText = StatusMessage = result.NoCommandIssued ? result.Reason : "断开未完成，水冷仍处于连接状态。";
+            }
+            else
+                LiquidCoolingStatusText = StatusMessage = "断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。";
+        }
+        finally
+        {
+            IsLiquidCoolingBusy = false;
+            liquidCoolingOperationGate.Release();
+        }
+    }
 
     public Task StartLiquidCoolingPrimingAsync(CancellationToken cancellationToken) =>
         RunLiquidCoolingActionAsync(
@@ -3548,9 +4066,18 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         SystemToggleControl control, bool enabled, CancellationToken cancellationToken)
     {
         if (quickControlsController is null) return;
+        var write = BeginKeyboardControlWrite(control, enabled);
+        var gate = KeyControlWriteGate(control);
+        bool? confirmed = null;
+        await gate.WaitAsync();
         try
         {
+            // A click that a newer one on this switch replaced while it waited is not sent at all.
+            if (!NoNewerKeyControlWrite(control, write)) return;
             var result = await quickControlsController.SetSystemToggleAsync(control, enabled, cancellationToken);
+            // A newer click on this switch has the last word, in the status line too: an answer that comes back
+            // after it changes nothing more. The command itself has run to its end in the hardware layer.
+            if (!NoNewerKeyControlWrite(control, write)) return;
             KeyboardControlsStatusText = result.Reason;
             StatusMessage = result.Reason;
             if (result.Succeeded)
@@ -3558,19 +4085,43 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 // The hardware controller has already waited for authoritative readback.
                 // A second immediate GETSTATUS can still expose the preceding cached radio
                 // state, especially while Bluetooth is completing its slow transition.
+                confirmed = enabled;
                 ApplyConfirmedSystemToggle(control, enabled);
             }
             else
             {
+                var keptOff = ReleaseKeyControlTarget(control, write);
                 var failures = new List<string>();
+                var since = keyFieldSequence;
+                var named = false;
                 await ReadQuickControlPartAsync("设备开关状态",
-                    () => quickControlsController.ReadSystemTogglesAsync(cancellationToken), ApplySystemToggles, failures, cancellationToken);
+                    () => quickControlsController.ReadSystemTogglesAsync(cancellationToken),
+                    state =>
+                    {
+                        // In this merged read the touchpad may come from Setting/Status alone, which has not been
+                        // shown to speak for it, so that does not settle the touchpad.
+                        named = control != SystemToggleControl.Touchpad && SystemToggleValue(state, control) is not null;
+                        ApplySystemToggles(state, since);
+                    }, failures, cancellationToken);
+                // A newer click while this read was out has the last word.
+                if (!NoNewerKeyControlWrite(control, write)) return;
+                // A different state kept off the switch while the write was out is settled only by a read that
+                // names the switch; otherwise one more look comes, and nothing is sent again.
+                if (keptOff && !named) ScheduleKeyControlRecheck(utcNow());
                 KeyboardControlsStatusText = AppendQuickControlWarnings(result.Reason, failures);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            KeyboardControlsStatusText = $"系统开关切换失败：{exception.Message}";
+            if (NoNewerKeyControlWrite(control, write)) KeyboardControlsStatusText = $"系统开关切换失败：{exception.Message}";
+        }
+        finally
+        {
+            gate.Release();
+            EndKeyboardControlWrite(control, write, confirmed);
+            // The click already moved the switch; one that was not confirmed goes back to what is known,
+            // unless a newer click on it is still to come.
+            if (confirmed is null && NoNewerKeyControlWrite(control, write)) NotifySystemToggle(control);
         }
     }
 
@@ -3847,12 +4398,21 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private async Task SetShortcutAsync(ShortcutControl control, bool enabled, CancellationToken cancellationToken)
     {
         if (quickControlsController is null) return;
+        var write = BeginKeyboardControlWrite(control, enabled);
+        var gate = KeyControlWriteGate(control);
+        bool? confirmed = null;
+        await gate.WaitAsync();
         try
         {
+            // A click that a newer one on this key replaced while it waited is not sent at all.
+            if (!NoNewerKeyControlWrite(control, write)) return;
             var result = await quickControlsController.SetShortcutAsync(control, enabled, cancellationToken);
+            // A newer click on this key has the last word, in the status line too.
+            if (!NoNewerKeyControlWrite(control, write)) return;
             KeyboardControlsStatusText = result.Reason;
             StatusMessage = result.Reason;
             if (!result.Succeeded) return;
+            confirmed = enabled;
             switch (control)
             {
                 case ShortcutControl.WinKey: IsWinKeyEnabled = enabled; break;
@@ -3862,38 +4422,88 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            KeyboardControlsStatusText = $"按键开关切换失败：{exception.Message}";
+            if (NoNewerKeyControlWrite(control, write)) KeyboardControlsStatusText = $"按键开关切换失败：{exception.Message}";
+        }
+        finally
+        {
+            gate.Release();
+            EndKeyboardControlWrite(control, write, confirmed);
+            // The click already moved the switch; one that was not confirmed goes back to what is known,
+            // unless a newer click on it is still to come.
+            if (confirmed is null && NoNewerKeyControlWrite(control, write))
+                OnPropertyChanged(control switch
+                {
+                    ShortcutControl.WinKey => nameof(IsWinKeyEnabled),
+                    ShortcutControl.FnKey => nameof(IsFnKeyEnabled),
+                    _ => nameof(IsOsdEnabled)
+                });
         }
     }
 
-    private void ApplyShortcuts(ShortcutState? state)
+    // Each key the status names, unless something newer or a write of its own decides it for now.
+    private void ApplyShortcuts(ShortcutState? state, long? since)
     {
         if (state is null) return;
-        IsWinKeyEnabled = state.WinKeyEnabled;
-        IsFnKeyEnabled = state.FnKeyEnabled;
-        IsOsdEnabled = state.OsdEnabled;
+        if (state.WinKeyEnabled is { } win && ShowsObserved(ShortcutControl.WinKey, win, since)) IsWinKeyEnabled = win;
+        if (state.FnKeyEnabled is { } fn && ShowsObserved(ShortcutControl.FnKey, fn, since)) IsFnKeyEnabled = fn;
+        if (state.OsdEnabled is { } osd && ShowsObserved(ShortcutControl.Osd, osd, since)) IsOsdEnabled = osd;
     }
 
-    private void ApplySystemToggles(SystemToggleState? state)
+    // A read or a status the service sent. A switch it names is supported from then on; one it leaves out (an
+    // answer naming Wi-Fi alone, or a status about other switches) keeps the support already confirmed.
+    private void ApplySystemToggles(SystemToggleState? state, long? since)
     {
         if (state is null) return;
-        var partial = state.ReadWarnings.Count > 0;
-        SupportsWifiToggle = state.WifiEnabled.HasValue || (partial && SupportsWifiToggle);
-        SupportsBluetoothToggle = state.BluetoothEnabled.HasValue || (partial && SupportsBluetoothToggle);
-        SupportsTouchpadToggle = state.TouchpadEnabled.HasValue || (partial && SupportsTouchpadToggle);
-        SupportsWebcamToggle = state.WebcamEnabled.HasValue || (partial && SupportsWebcamToggle);
-        SupportsCopilotKeyToggle = state.CopilotKeyEnabled.HasValue || (partial && SupportsCopilotKeyToggle);
+        if (state.WifiEnabled.HasValue) SupportsWifiToggle = true;
+        if (state.BluetoothEnabled.HasValue) SupportsBluetoothToggle = true;
+        if (state.TouchpadEnabled.HasValue) SupportsTouchpadToggle = true;
+        if (state.WebcamEnabled.HasValue) SupportsWebcamToggle = true;
+        if (state.CopilotKeyEnabled.HasValue) SupportsCopilotKeyToggle = true;
+        NotifySystemToggleSupport();
+        ApplySystemToggleValues(state, since);
+    }
+
+    private void NotifySystemToggleSupport()
+    {
         OnPropertyChanged(nameof(SupportsWifiToggle));
         OnPropertyChanged(nameof(SupportsBluetoothToggle));
         OnPropertyChanged(nameof(SupportsTouchpadToggle));
         OnPropertyChanged(nameof(SupportsWebcamToggle));
         OnPropertyChanged(nameof(SupportsCopilotKeyToggle));
-        if (state.WifiEnabled is { } wifi) IsWifiEnabled = wifi;
-        if (state.BluetoothEnabled is { } bluetooth) IsBluetoothEnabled = bluetooth;
-        if (state.TouchpadEnabled is { } touchpad) IsTouchpadEnabled = touchpad;
-        if (state.WebcamEnabled is { } webcam) IsWebcamEnabled = webcam;
-        if (state.CopilotKeyEnabled is { } copilot) IsCopilotKeyEnabled = copilot;
     }
+
+    // Each switch the status names, unless something newer or a write of its own decides it for now.
+    private void ApplySystemToggleValues(SystemToggleState state, long? since)
+    {
+        if (state.WifiEnabled is { } wifi && ShowsObserved(SystemToggleControl.Wifi, wifi, since)) IsWifiEnabled = wifi;
+        if (state.BluetoothEnabled is { } bluetooth && ShowsObserved(SystemToggleControl.Bluetooth, bluetooth, since))
+            IsBluetoothEnabled = bluetooth;
+        if (state.TouchpadEnabled is { } touchpad && ShowsObserved(SystemToggleControl.Touchpad, touchpad, since))
+            IsTouchpadEnabled = touchpad;
+        if (state.WebcamEnabled is { } webcam && ShowsObserved(SystemToggleControl.Webcam, webcam, since))
+            IsWebcamEnabled = webcam;
+        if (state.CopilotKeyEnabled is { } copilot && ShowsObserved(SystemToggleControl.CopilotKey, copilot, since))
+            IsCopilotKeyEnabled = copilot;
+    }
+
+    private static bool? SystemToggleValue(SystemToggleState? state, SystemToggleControl control) => control switch
+    {
+        SystemToggleControl.Wifi => state?.WifiEnabled,
+        SystemToggleControl.Bluetooth => state?.BluetoothEnabled,
+        SystemToggleControl.Touchpad => state?.TouchpadEnabled,
+        SystemToggleControl.Webcam => state?.WebcamEnabled,
+        SystemToggleControl.CopilotKey => state?.CopilotKeyEnabled,
+        _ => null
+    };
+
+    private void NotifySystemToggle(SystemToggleControl control) => OnPropertyChanged(control switch
+    {
+        SystemToggleControl.Wifi => nameof(IsWifiEnabled),
+        SystemToggleControl.Bluetooth => nameof(IsBluetoothEnabled),
+        SystemToggleControl.Touchpad => nameof(IsTouchpadEnabled),
+        SystemToggleControl.Webcam => nameof(IsWebcamEnabled),
+        _ => nameof(IsCopilotKeyEnabled)
+    });
 
     private void ApplyConfirmedSystemToggle(SystemToggleControl control, bool enabled)
     {
@@ -3995,15 +4605,39 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         else if (SupportsDisplayRefreshRate) SelectedDisplaySettingsPage = DisplaySettingsPage.RefreshRate;
     }
 
-    private void ApplyLiquidCooling(LiquidCoolingState? state)
+    private void ApplyLiquidCooling(LiquidCoolingState? state, bool linkChecked = false, bool? windows = null)
     {
-        if (state is null) return;
-        liquidCoolingReconnect.Observe(state);
-        liquidCoolingConnectionStatus = state.ConnectionStatus;
-        liquidCoolingFanDutyPercent = state.FanDutyPercent;
-        liquidCoolingPumpDutyPercent = state.PumpDutyPercent;
-        liquidCoolingFirmwareVersion = state.FirmwareVersion;
-        liquidCoolingCanControl = state.CanControl;
+        if (state is null) { MarkLiquidCoolingReadUnavailable(); return; }
+        var sameCooler = SameCooler(lastLiquidCoolingState?.SelectedDeviceId, state.SelectedDeviceId);
+        if (!sameCooler)
+        {
+            windowsLiquidCoolingConnected = null;
+        }
+        var gcu = GcuConnection(state);
+        // A reply without the connection fields is partial: for the same cooler, what it leaves out keeps its value.
+        var partial = !state.HasConnectionReadback && sameCooler && lastLiquidCoolingState is not null;
+        if (!state.HasConnectionReadback && lastReplyHadConnection)
+            diagnostic?.Invoke("water-status", $"reply without connection fields; shown={gcu?.ToString() ?? "unknown"}");
+        lastReplyHadConnection = state.HasConnectionReadback;
+        liquidCoolingGcuConnected = gcu;
+        if (state.SelectedDeviceId is { Length: > 0 } id && !SameCooler(id, attemptedStaleCooler))
+            attemptedStaleCooler = null;
+        if (linkChecked) windowsLiquidCoolingConnected = windows;
+        lastLiquidCoolingState = state;
+        liquidCoolingReadUnavailable = false;
+        if (state.Connected && windowsLiquidCoolingConnected == true)
+        {
+            attemptedStaleCooler = null;
+            deferredCooler = null;
+        }
+        // Only the original OEM disconnect path belongs to the timed recovery coordinator.
+        // A disagreement with Windows has its own, single verified recovery attempt.
+        if (!state.Connected || windowsLiquidCoolingConnected != false) liquidCoolingReconnect.Observe(state);
+
+        liquidCoolingFanDutyPercent = partial ? state.FanDutyPercent ?? liquidCoolingFanDutyPercent : state.FanDutyPercent;
+        liquidCoolingPumpDutyPercent = partial ? state.PumpDutyPercent ?? liquidCoolingPumpDutyPercent : state.PumpDutyPercent;
+        liquidCoolingFirmwareVersion = partial ? state.FirmwareVersion ?? liquidCoolingFirmwareVersion : state.FirmwareVersion;
+        liquidCoolingCanControl = partial ? state.CanControl ?? liquidCoolingCanControl : state.CanControl;
         IsLiquidCoolingPriming = state.IsPriming;
         liquidCoolingMeterNormal = state.MeterNormal;
         var previousSelection = SelectedLiquidCoolingDeviceId;
@@ -4024,7 +4658,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                         : LiquidCoolingDevices.FirstOrDefault();
         }
         finally { applyingLiquidCoolingState = false; }
-        IsLiquidCoolingConnected = state.Connected;
+        IsLiquidCoolingConnected = gcu == true && windowsLiquidCoolingConnected != false;
         if (state.FanMode is { } fan) SelectedLiquidCoolingFanMode = fan;
         if (state.PumpMode is { } pump) SelectedLiquidCoolingPumpMode = pump;
         OnPropertyChanged(nameof(LiquidCoolingFanStatusText));
@@ -4053,9 +4687,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             if (isShuttingDown) return;
             var result = await action(quickControlsController);
-            LiquidCoolingStatusText = result.Reason;
-            StatusMessage = result.Reason;
-            ApplyLiquidCooling(await quickControlsController.ReadLiquidCoolingAsync(cancellationToken));
+            var revision = liquidCoolingSelectionRevision;
+            var state = await quickControlsController.ReadLiquidCoolingAsync(cancellationToken);
+            await ReadCoolingLinkAsync(state, "manual action", revision, cancellationToken);
+            if (IsCurrentCoolerRequest(revision)) LiquidCoolingStatusText = StatusMessage = result.Reason;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -4151,7 +4786,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         // The official console may have been opened or closed since startup.
         RefreshOfficialConsoleStatus();
         ActiveDrawer = HomeDrawer.Settings;
-        StatusMessage = "设置已打开 · 可管理启动、冲突服务与界面选项";
+        RefreshAmdCurveReadinessIfSettingsOpen();
     }
 
     public void CloseDrawer() => ActiveDrawer = HomeDrawer.None;
@@ -4191,6 +4826,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             settingsStore.Save(settings);
+            if (Volatile.Read(ref activeAmdRecording) is { } recording && SavedAmdProfile(applicationSettings) != SavedAmdProfile(settings))
+                recording.ConditionsChanged = true;
             applicationSettings = settings;
             return true;
         }
@@ -4284,6 +4921,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         CancelLiquidCoolingRecovery();
         liquidCoolingLifetime.Cancel();
         CancelDiagnosticReport();
+        CancelAmdCurveOperations();
         OnPropertyChanged(nameof(CanRecheckCapabilities));
     }
 
@@ -4333,38 +4971,40 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         livePerformanceReadbackText = CanEditPowerLimits && readback.Cpu is not null
             ? FormatLivePerformanceReadback(readback.Cpu, readback.Boost)
             : null;
-        ProcessorFrequencyLimitStatusText = FormatFrequencyReadback(readback.Frequency);
+        if (readback.Frequency is { } frequency) ShowFrequencyReadback(frequency);
         RefreshPerformanceProperties();
     }
 
+    /// <summary>Shows the profile's own cap. Nothing carries over from the profile shown before.</summary>
     private void SwitchFrequencyDraftForCurrentProfile()
     {
-        var value = Math.Max(0, frequencyDraftsByProfile.GetValueOrDefault(CurrentPowerLimitKey));
-        isProcessorFrequencyLimitEnabled = value > 0;
-        if (value is >= 1000 and <= 6000)
-        {
-            selectedMaximumProcessorFrequencyMhz = value;
-        }
-        var efficiency = efficiencyFrequencyDraftsByProfile.GetValueOrDefault(CurrentPowerLimitKey);
-        isSeparateCoreFrequencyLimitEnabled = CanSeparateCoreFrequencyLimits && efficiency is >= 1000 and <= 6000;
-        selectedMaximumEfficiencyCoreFrequencyMhz = isSeparateCoreFrequencyLimitEnabled
-            ? efficiency
-            : selectedMaximumProcessorFrequencyMhz;
+        var draft = FrequencyDraftFor(CurrentPowerLimitKey);
+        isProcessorFrequencyLimitEnabled = draft.Enabled;
+        selectedMaximumProcessorFrequencyMhz = draft.PerformanceMhz;
+        isSeparateCoreFrequencyLimitEnabled = CanSeparateCoreFrequencyLimits && draft.Separate && draft.PerformanceMhz is not null;
+        selectedMaximumEfficiencyCoreFrequencyMhz = draft.EfficiencyMhz ?? draft.PerformanceMhz ?? MaximumFrequencyCapMhz;
         OnPropertyChanged(nameof(IsProcessorFrequencyLimitEnabled));
-        OnPropertyChanged(nameof(SelectedMaximumProcessorFrequencyMhz));
         OnPropertyChanged(nameof(IsSeparateCoreFrequencyLimitEnabled));
+        // A slider clamps its value to its range and the binding writes that back. So the notch is added before
+        // the slider moves onto it, and taken away only after the slider has left it.
+        if (draft.PerformanceMhz is null) OnPropertyChanged(nameof(ProcessorFrequencySliderMaximum));
+        NotifyProcessorFrequencyCap();
+        if (draft.PerformanceMhz is not null) OnPropertyChanged(nameof(ProcessorFrequencySliderMaximum));
         OnPropertyChanged(nameof(SelectedMaximumEfficiencyCoreFrequencyMhz));
     }
 
-    private async Task<string> VerifyPerformancePolicyStabilityAsync(
+    /// <returns>Whether the Windows frequency policy held, apart from the overall message.</returns>
+    /// <returns>Whether the frequency held, whether everything did, and what to say.</returns>
+    private async Task<(bool FrequencyHeld, bool Held, string Message)> VerifyPerformancePolicyStabilityAsync(
         PerformanceSchedule expected,
         CancellationToken cancellationToken)
     {
         await verificationDelay(TimeSpan.FromSeconds(1), cancellationToken);
         var cpu = await cpuPolicyController!.ReadCpuPolicyAsync(cancellationToken);
         var boost = await boostController!.ReadAsync(cancellationToken);
+        // Expected is a readback, which always holds the frequency.
         var frequency = frequencyLimitController is null
-            ? expected.Frequency
+            ? expected.Frequency ?? ProcessorFrequencyLimitPolicy.Uniform(0)
             : await frequencyLimitController.ReadAsync(cancellationToken);
         var cpuChanged = expected.Cpu is not null && cpu != expected.Cpu;
         if (cpuChanged || boost != expected.Boost || frequency != expected.Frequency)
@@ -4373,11 +5013,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 ? "PL1 / PL2 回读不可用"
                 : $"PL1 {cpu.Pl1Watts} W · PL2 {cpu.Pl2Watts} W";
             var powerText = expected.Cpu is null ? "OEM 预设 PL 未写入" : cpuText;
-            return $"写入后被覆盖 · {powerText} · Boost {BoostModeLabel(boost.AcMode)} · {FormatFrequencyReadback(frequency)}";
+            return (frequency == expected.Frequency, false,
+                $"写入后被覆盖 · {powerText} · Boost {BoostModeLabel(boost.AcMode)} · {FormatFrequencyReadback(frequency)}");
         }
-        return expected.Cpu is null
+        return (true, true, expected.Cpu is null
             ? "Boost 与 Windows 频率策略已应用、回读，并在 1 秒复查后保持不变；OEM 预设 PL 未写入。"
-            : "整套性能策略已应用、回读，并在 1 秒复查后保持不变。";
+            : "整套性能策略已应用、回读，并在 1 秒复查后保持不变。");
     }
 
     /// <summary>
@@ -4413,11 +5054,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     private static string FrequencyCapText(uint mhz) => mhz == 0 ? "不限" : $"{mhz} MHz";
 
-    private void LoadSavedPerformanceProfiles(
-        IReadOnlyDictionary<string, PerformanceProfileSettings>? profiles)
+    private void LoadSavedPerformanceProfiles(ApplicationSettings settings)
     {
-        if (profiles is null) return;
-        foreach (var (key, profile) in profiles)
+        var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, profile) in settings.PerformanceProfiles ?? Enumerable.Empty<KeyValuePair<string, PerformanceProfileSettings>>())
         {
             if (profile.Pl1Watts is < 5 or > 250 ||
                 profile.Pl2Watts is < 5 or > 250 ||
@@ -4426,44 +5066,204 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             {
                 continue;
             }
-            powerDraftsByProfile[key] = new(null, profile.Pl1Watts, profile.Pl2Watts);
+            // A placeholder saved with Boost and the cap is not the profile's PL: its readback, or the placeholder
+            // again, stands in for it, as for a profile never saved.
+            if (!profile.PowerLimitsPlaceholder)
+            {
+                powerDraftsByProfile[key] = new(null, profile.Pl1Watts, profile.Pl2Watts);
+                ClearPowerPlaceholder(key);
+            }
             boostDraftsByProfile[key] = profile.BoostMode;
-            frequencyConfiguredByProfile[key] = profile.MaximumProcessorFrequencyConfigured;
-            frequencyDraftsByProfile[key] = profile.MaximumProcessorFrequencyConfigured
-                ? Math.Max(0, profile.MaximumProcessorFrequencyMhz)
-                : 0;
-            efficiencyFrequencyDraftsByProfile[key] = profile.MaximumProcessorFrequencyConfigured &&
-                profile.EfficiencyCoreMaximumFrequencyMhz is >= 1000 and <= 6000
-                    ? profile.EfficiencyCoreMaximumFrequencyMhz
-                    : 0;
+            frequencyDrafts[key] = FrequencyDraftFromSettings(key, profile);
+            loaded.Add(key);
+        }
+        // Only the frequency choice: the profile's PL and Boost stay as nothing saved them.
+        foreach (var (key, choice) in settings.FrequencyOnlyProfiles ?? Enumerable.Empty<KeyValuePair<string, FrequencyOnlyProfileSettings>>())
+        {
+            if (!loaded.Contains(key)) frequencyDrafts[key] = FrequencyDraftFromSettings(key, choice);
         }
     }
 
-    private void SavePerformanceProfile(PlatformModeSelection selection)
+    /// <summary>
+    /// A profile as saved. Files from before V1.1.0 hold only the cap in effect: a value is on, and 0 is off or never
+    /// set. A value such a file cleared cannot be brought back, so that profile shows its first-use draft.
+    /// </summary>
+    private static FrequencyDraft FrequencyDraftFromSettings(string key, PerformanceProfileSettings profile) =>
+        profile.MaximumProcessorFrequencyConfigured
+            ? SavedFrequencyDraft(key, profile.MaximumProcessorFrequencyMhz, profile.EfficiencyCoreMaximumFrequencyMhz,
+                profile.FrequencyLimitEnabled, profile.FrequencyLimitDraftMhz, profile.SeparateCoreFrequencyLimits,
+                profile.EfficiencyCoreFrequencyLimitDraftMhz)
+            : FirstUseFrequencyDraft(key);
+
+    private static FrequencyDraft FrequencyDraftFromSettings(string key, FrequencyOnlyProfileSettings choice) =>
+        SavedFrequencyDraft(key, 0, 0, choice.FrequencyLimitEnabled, choice.FrequencyLimitDraftMhz,
+            choice.SeparateCoreFrequencyLimits, choice.EfficiencyCoreFrequencyLimitDraftMhz);
+
+    /// <param name="inEffectMhz">The cap in effect, as older builds kept it: 0 while off.</param>
+    /// <param name="draftMhz">The cap kept while off, 0 for "不限"; null in files from older builds.</param>
+    private static FrequencyDraft SavedFrequencyDraft(string key, int inEffectMhz, int inEffectEfficiencyMhz,
+        bool? enabled, int? draftMhz, bool? separate, int? efficiencyDraftMhz)
+    {
+        static int? Cap(int? mhz) => mhz is >= MinimumFrequencyCapMhz and <= MaximumFrequencyCapMhz ? mhz : null;
+        var inEffect = Cap(inEffectMhz);
+        var performance = draftMhz is 0
+            ? null
+            : Cap(draftMhz) ?? inEffect ?? FirstUseFrequencyDraft(key).PerformanceMhz;
+        var efficiency = Cap(efficiencyDraftMhz) ?? Cap(inEffectEfficiencyMhz);
+        var split = (separate ?? Cap(inEffectEfficiencyMhz) is not null) && performance is not null && efficiency is not null;
+        return new(true, enabled ?? inEffect is not null, performance, split, efficiency);
+    }
+
+    /// <summary>
+    /// The old fields hold what older builds apply: the cap in effect, 0 while it is off or "不限". The new ones keep
+    /// the rest. A profile whose cap was never switched leaves all of them unset, so it keeps its first-use draft.
+    /// </summary>
+    private static PerformanceProfileSettings WithFrequency(PerformanceProfileSettings profile, FrequencyDraft frequency)
+    {
+        if (!frequency.Configured)
+        {
+            return profile with
+            {
+                MaximumProcessorFrequencyMhz = 0, MaximumProcessorFrequencyConfigured = false,
+                EfficiencyCoreMaximumFrequencyMhz = 0, FrequencyLimitEnabled = null, FrequencyLimitDraftMhz = null,
+                SeparateCoreFrequencyLimits = null, EfficiencyCoreFrequencyLimitDraftMhz = null
+            };
+        }
+        var inEffect = frequency.Enabled ? frequency.PerformanceMhz : null;
+        return profile with
+        {
+            MaximumProcessorFrequencyMhz = inEffect ?? 0,
+            MaximumProcessorFrequencyConfigured = true,
+            // Kept even when the core types could not be read this time, so one failed read does not erase
+            // separate P/E caps saved earlier.
+            EfficiencyCoreMaximumFrequencyMhz = inEffect is not null && frequency.Separate ? frequency.EfficiencyMhz ?? 0 : 0,
+            FrequencyLimitEnabled = frequency.Enabled,
+            FrequencyLimitDraftMhz = frequency.PerformanceMhz ?? 0,
+            SeparateCoreFrequencyLimits = frequency.Separate,
+            EfficiencyCoreFrequencyLimitDraftMhz = frequency.EfficiencyMhz
+        };
+    }
+
+    /// <returns>False when the settings could not be saved.</returns>
+    private bool SavePerformanceProfile(PlatformModeSelection selection)
     {
         var key = PerformanceProfileKey(selection);
         var draft = GetPowerDraft(key);
-        var profiles = applicationSettings.PerformanceProfiles is null
-            ? new Dictionary<string, PerformanceProfileSettings>(StringComparer.OrdinalIgnoreCase)
-            : new Dictionary<string, PerformanceProfileSettings>(
-                applicationSettings.PerformanceProfiles, StringComparer.OrdinalIgnoreCase);
+        var profiles = SavedPerformanceProfiles();
         var boost = boostDraftsByProfile.TryGetValue(key, out var savedBoost)
             ? savedBoost
             : ProcessorBoostMode.Aggressive;
-        profiles[key] = new(
-            draft.Pl1Watts,
-            draft.Pl2Watts,
-            boost,
-            Math.Max(0, frequencyDraftsByProfile.GetValueOrDefault(key)),
-            frequencyConfiguredByProfile.GetValueOrDefault(key),
-            // Kept even when the core types could not be read this time, so one failed read
-            // does not erase separate P/E caps saved earlier.
-            Math.Max(0, efficiencyFrequencyDraftsByProfile.GetValueOrDefault(key)));
-        TrySaveSettings(applicationSettings with { PerformanceProfiles = profiles });
+        // A placeholder is saved with the profile's Boost and cap, marked as such: after a restart it is neither
+        // loaded nor written as the profile's PL.
+        profiles[key] = WithFrequency(new(draft.Pl1Watts, draft.Pl2Watts, boost,
+            PowerLimitsPlaceholder: IsPowerPlaceholder(key)), FrequencyDraftFor(key));
+        // The profile's own entry holds its frequency choice from now on.
+        return TrySaveSettings(applicationSettings with
+        {
+            PerformanceProfiles = profiles,
+            FrequencyOnlyProfiles = FrequencyOnlyProfilesWithout(key)
+        });
     }
+
+    /// <summary>
+    /// Only the profile's frequency choice. A profile saved before keeps its PL and Boost as they were. One never saved
+    /// gets no PL or Boost at all: they would be values the user never chose, applied later as if saved.
+    /// </summary>
+    private bool SaveFrequencyChoice(string key)
+    {
+        var frequency = FrequencyDraftFor(key);
+        var profiles = SavedPerformanceProfiles();
+        if (profiles.TryGetValue(key, out var saved))
+        {
+            profiles[key] = WithFrequency(saved, frequency);
+            return TrySaveSettings(applicationSettings with
+            {
+                PerformanceProfiles = profiles,
+                FrequencyOnlyProfiles = FrequencyOnlyProfilesWithout(key)
+            });
+        }
+        var choices = FrequencyOnlyProfilesWithout(key) ?? new(StringComparer.OrdinalIgnoreCase);
+        if (frequency.Configured)
+        {
+            choices[key] = new(frequency.Enabled, frequency.PerformanceMhz ?? 0, frequency.Separate,
+                frequency.EfficiencyMhz);
+        }
+        return TrySaveSettings(applicationSettings with { FrequencyOnlyProfiles = choices.Count == 0 ? null : choices });
+    }
+
+    private Dictionary<string, FrequencyOnlyProfileSettings>? FrequencyOnlyProfilesWithout(string key)
+    {
+        if (applicationSettings.FrequencyOnlyProfiles is not { } saved) return null;
+        var choices = new Dictionary<string, FrequencyOnlyProfileSettings>(saved, StringComparer.OrdinalIgnoreCase);
+        choices.Remove(key);
+        return choices.Count == 0 ? null : choices;
+    }
+
+    private Dictionary<string, PerformanceProfileSettings> SavedPerformanceProfiles() =>
+        applicationSettings.PerformanceProfiles is null
+            ? new(StringComparer.OrdinalIgnoreCase)
+            : new(applicationSettings.PerformanceProfiles, StringComparer.OrdinalIgnoreCase);
 
     private CpuPowerLimitDraft GetCurrentPowerDraft()
         => GetPowerDraft(CurrentPowerLimitKey);
+
+    private bool IsPowerPlaceholder(string key) => placeholderPl1.Contains(key) || placeholderPl2.Contains(key);
+
+    private void MarkPowerPlaceholder(string key)
+    {
+        placeholderPl1.Add(key);
+        placeholderPl2.Add(key);
+    }
+
+    private void ClearPowerPlaceholder(string key)
+    {
+        placeholderPl1.Remove(key);
+        placeholderPl2.Remove(key);
+    }
+
+    /// <summary>
+    /// The user set one of PL1/PL2 and the other is still the placeholder. The other is taken from this profile's PL
+    /// as the scheduler reads it right after selecting the profile, only when the profile was already in effect and
+    /// the pair stays in order: never from another profile, nor from a read made before that selection. The pair is
+    /// for this write only: the draft and its marks stay as they are until it is written and read back, so a refused
+    /// or failed apply leaves nothing of it behind.
+    /// </summary>
+    /// <returns>What to say when PL is not written, and how the scheduler completes the pair; neither when no single
+    /// value is missing.</returns>
+    private (string? Skipped, Func<CpuPolicy, CpuPolicy?>? Complete) PowerPairCompletion(
+        string key, CpuPowerLimitDraft draft, PlatformModeSelection selection, PlatformModeSelection? inEffect)
+    {
+        var missingPl1 = placeholderPl1.Contains(key);
+        if (missingPl1 == placeholderPl2.Contains(key)) return (null, null);
+        var skipped = missingPl1 ? PowerPl1MissingMessage : PowerPl2MissingMessage;
+        if (cpuPolicyController is null || inEffect is not { } known || !SameProfile(known, selection))
+            return (skipped, null);
+        // Taken now: the scheduler may complete the pair off the UI thread.
+        var (setPl1, setPl2) = (draft.Pl1Watts, draft.Pl2Watts);
+        return (skipped, live =>
+        {
+            var pl1 = missingPl1 ? live.Pl1Watts : setPl1;
+            var pl2 = missingPl1 ? setPl2 : live.Pl2Watts;
+            return pl1 is < 5 or > 250 || pl2 is < 5 or > 250 || pl1 > pl2 ? null : new CpuPolicy(pl1, pl2, null);
+        });
+    }
+
+    /// <summary>
+    /// A completed pair was written to its profile and read back: the value taken from the PL in effect becomes the
+    /// profile's own. Only into the draft it was made from: once the user has set the other value too, or changed
+    /// the one set, the draft stays as it is.
+    /// </summary>
+    private void AdoptCompletedPowerPair(string key, CpuPolicy pair)
+    {
+        var draft = GetPowerDraft(key);
+        var missingPl1 = placeholderPl1.Contains(key);
+        var missingPl2 = placeholderPl2.Contains(key);
+        if (missingPl1 && !missingPl2 && draft.Pl2Watts == pair.Pl2Watts) draft.Pl1Watts = pair.Pl1Watts;
+        else if (missingPl2 && !missingPl1 && draft.Pl1Watts == pair.Pl1Watts) draft.Pl2Watts = pair.Pl2Watts;
+        else return;
+        ClearPowerPlaceholder(key);
+        RefreshPerformanceProperties();
+    }
 
     private CpuPowerLimitDraft GetPowerDraft(string key)
     {
@@ -4477,6 +5277,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             ? new(null, 45, 65)
             : CreatePowerDraft(readback);
         powerDraftsByProfile[key] = draft;
+        // No OEM file and nothing saved: 45/65 only fills the editor until the user sets a value.
+        if (readback is null) MarkPowerPlaceholder(key);
         return draft;
     }
 

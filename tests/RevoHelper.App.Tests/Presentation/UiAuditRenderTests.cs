@@ -22,6 +22,7 @@ namespace RevoHelper.App.Tests.Presentation;
 // Opt-in UI audit for the V1.0.5 UI work: with REVOHELPER_UI_AUDIT_DIR set, renders every drawer in
 // Chinese/English and light/dark, and lists leftover Chinese text, clipped labels and low contrast.
 // Without the variable it returns at once. The fake channel only reads; nothing touches hardware.
+[Collection("WPF alone")]
 public sealed class UiAuditRenderTests
 {
     [Fact]
@@ -33,6 +34,90 @@ public sealed class UiAuditRenderTests
         foreach (var (language, theme) in new[] { ("zh-CN", "light"), ("en-US", "light"), ("en-US", "dark") })
             RunOnSta(() => RenderAll(language, theme, output, report));
         File.WriteAllText(Path.Combine(output, "report.txt"), report.ToString(), Encoding.UTF8);
+    }
+
+    [Theory]
+    [InlineData("zh-CN", "light", 100)]
+    [InlineData("en-US", "light", 70)]
+    [InlineData("en-US", "dark", 130)]
+    public void AmdComparisonPanel_ShowsLocalisedReadinessAndUnclippedActions(string language, string theme, int percent)
+    {
+        RunOnSta(() =>
+        {
+            var cpu = new CpuIdentity(CpuVendor.Amd, "AuthenticAMD", 0x1A, 0x44, 0, 9);
+            var machine = new MachineIdentity("MECHREVO", "AMD audit", "Test board", "AMD Ryzen 9 9955HX",
+                "Test BIOS", 16, 32, cpu);
+            var vm = new MainWindowViewModel(HomeDashboardFactory.Create(machine, []),
+                new ApplicationSettings { UiLanguageCode = language, UiThemeCode = theme },
+                new Settings(), new Startup(), verificationDelay: (_, token) => Task.Delay(Timeout.Infinite, token),
+                officialFrontendExit: new OfficialFrontendExit(new RunningOfficialTray(), (_, _) => Task.CompletedTask));
+            vm.OpenSettings();
+            var window = new MainWindow(vm) { AllowApplicationClose = true };
+            try
+            {
+                typeof(MainWindow).GetMethod("OpenDrawer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
+                vm.WindowScalePercent = percent;
+                var viewport = Assert.IsType<Viewbox>(window.Content);
+                var size = new Size(940 * percent / 100d, 550 * percent / 100d);
+                viewport.Measure(size);
+                viewport.Arrange(new Rect(size));
+                Flush();
+                viewport.UpdateLayout();
+
+                // The read-only records sit in a section that starts folded; open it to check its contents.
+                var records = Assert.IsType<Expander>(window.FindName("AmdCurveTestRecords"));
+                Assert.False(records.IsExpanded);
+                Assert.Equal(UiTextCatalog.Translate("AMD 调校前后记录（只读）", language), records.Header);
+                records.IsExpanded = true;
+                Flush();
+                viewport.UpdateLayout();
+
+                var panel = Assert.IsType<StackPanel>(window.FindName("AmdCurveTestPanel"));
+                Assert.Equal(Visibility.Visible, panel.Visibility);
+                var spec = Assert.IsType<TextBlock>(window.FindName("AmdCurveSpecification"));
+                var readiness = Assert.IsType<TextBlock>(window.FindName("AmdCurveReadiness"));
+                Assert.Contains("Curve Optimizer", spec.Text);
+                Assert.False(string.IsNullOrWhiteSpace(readiness.Text));
+                var record = Assert.IsType<Button>(window.FindName("AmdRecordBaselineButton"));
+                var tuned = Assert.IsType<Button>(window.FindName("AmdRecordTunedButton"));
+                var cancel = Assert.IsType<Button>(window.FindName("AmdCancelRecordingButton"));
+                Assert.True(record.IsEnabled && tuned.IsEnabled);
+                Assert.Equal(Visibility.Collapsed, cancel.Visibility);
+
+                var running = vm.RecordAmdCurveTestAsync(afterTuning: false, CancellationToken.None);
+                try
+                {
+                    Flush();
+                    viewport.UpdateLayout();
+                    Assert.False(record.IsEnabled || tuned.IsEnabled);
+                    Assert.Equal(Visibility.Visible, cancel.Visibility);
+                    foreach (var action in new[] { record, tuned, cancel })
+                    {
+                        var label = Assert.Single(Descendants(action).OfType<TextBlock>(),
+                            text => text.Text == (string)action.Content);
+                        var glyphs = new FormattedText(label.Text, CultureInfo.InvariantCulture, label.FlowDirection,
+                            new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch),
+                            label.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(label).PixelsPerDip);
+                        var box = label.TransformToAncestor(action).TransformBounds(new Rect(label.RenderSize));
+                        Assert.True(glyphs.Width <= label.ActualWidth + 1 && box.Left >= -1 && box.Right <= action.ActualWidth + 1,
+                            $"{action.Content} is clipped at {percent}%.");
+                    }
+                    if (language == "en-US")
+                        Assert.DoesNotContain(Descendants(panel).OfType<TextBlock>(), text => text.Text.Any(c => c is >= '一' and <= '鿿'));
+                    if (Environment.GetEnvironmentVariable("REVOHELPER_UI_AUDIT_DIR") is { Length: > 0 } output)
+                    {
+                        Directory.CreateDirectory(output);
+                        var root = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));
+                        Save(panel, panel.RenderSize, Path.Combine(output, $"{language}-{theme}-settings-amd-{percent}.png"), root.Background);
+                    }
+                }
+                finally { vm.CancelAmdCurveTest(); }
+                Wait(running);
+                Assert.True(running.IsCompletedSuccessfully);
+                Assert.False(running.Result);
+            }
+            finally { window.Close(); }
+        });
     }
 
     private static void RenderAll(string language, string theme, string output, StringBuilder report)
@@ -101,6 +186,7 @@ public sealed class UiAuditRenderTests
                 var tag = $"{language}-{theme}-{page.Name}";
                 Save(viewport, size, Path.Combine(output, tag + ".png"), null);
                 var scroll = Assert.IsType<ScrollViewer>(window.FindName(page.Scroll));
+                report.AppendLine($"[{tag}] content {scroll.ExtentHeight:0} / visible {scroll.ViewportHeight:0}");
                 if (scroll.Content is FrameworkElement content && content.ActualHeight > 0)
                 {
                     var root = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));

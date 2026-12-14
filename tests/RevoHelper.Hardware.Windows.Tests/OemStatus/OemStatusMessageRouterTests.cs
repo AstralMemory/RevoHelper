@@ -60,10 +60,39 @@ public sealed class OemStatusMessageRouterTests
         Assert.True(lighting.State.Available);
     }
 
+    // Each topic answers for its own switches only, each one only when named.
+    [Fact]
+    public void Route_DeviceSwitchStatus_NamesItsOwnSwitchesForTheKeyDrawer()
+    {
+        var update = OemStatusMessageRouter.Route("Settings/DeviceSwitchItemStatus",
+            """{"WIFIEnable":true,"TochpadEnable":false,"CopilotKey":"COPILOTKEY_LOCK"}""");
+
+        var keys = Assert.IsType<OemKeyControlsUpdate>(update);
+        Assert.Equal(new SystemToggleState(true, null, false, null, null), keys.Toggles);
+        Assert.Null(keys.Shortcuts);
+        Assert.Equal("WIFIEnable=on BTEnable=- TochpadEnable=off WebCamEnable=-", keys.Fields);
+    }
+
+    [Fact]
+    public void Route_SettingStatus_NamesTheKeysAndTheCopilotKeyOnly()
+    {
+        var update = OemStatusMessageRouter.Route("Setting/Status",
+            """{"WinKey":"WINKEY_LOCK","OSD":"SOMETHING_NEW","CopilotKey":"COPILOTKEY_UNLOCK","WIFIEnable":false}""");
+
+        var keys = Assert.IsType<OemKeyControlsUpdate>(update);
+        Assert.Equal(new SystemToggleState(null, null, null, null, true), keys.Toggles);
+        Assert.Equal(new ShortcutState(false, null, null), keys.Shortcuts);
+        Assert.Equal("WinKey=off FnKey=- OSD=?(String:SOMETHING_NEW) CopilotKey=on", keys.Fields);
+    }
+
     [Theory]
     [InlineData("Fan/Control", "{}")]
     [InlineData("System/CpuInfo", "not-json")]
     [InlineData("Unknown/Topic", "{}")]
+    // Display, power or graphics settings alone are no key update.
+    [InlineData("Setting/Status", """{"UsbCharger":"USB_CHARGER_ON","GPUMode":1}""")]
+    [InlineData("Settings/DeviceSwitchItemStatus", """{"CopilotKey":"COPILOTKEY_LOCK"}""")]
+    [InlineData("Settings/DeviceSwitchItemStatus", "not-json")]
     public void Route_UnsupportedOrMalformed_ReturnsNull(string topic, string payload)
     {
         Assert.Null(OemStatusMessageRouter.Route(topic, payload));

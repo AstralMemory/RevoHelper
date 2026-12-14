@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Reflection;
+
 namespace RevoHelper.App.Presentation;
 
 /// <summary>
@@ -14,7 +17,21 @@ public sealed record AnnouncementCopy(
     string FeedbackTitle, string Feedback, string OfflineNote,
     string MirrorButton, string MirrorBackupButton, string MirrorNote)
 {
-    public const string UpdateDate = "2026-11-24";
+    // The date in the build metadata (1.1.0-beta.12+20261206), which every version bump sets and a test
+    // checks, so each build shows its own date with nothing more to remember. A hand-kept date was missed
+    // before: V1.0.9 (11-27) still showed V1.0.8's 11-24.
+    public static string UpdateDate { get; } = ReadUpdateDate(typeof(AnnouncementCopy).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion);
+
+    public static string ReadUpdateDate(string? informationalVersion)
+    {
+        var metadata = informationalVersion?.IndexOf('+') is { } plus and >= 0 ? informationalVersion[(plus + 1)..] : "";
+        return metadata.Length >= 8 &&
+               DateOnly.TryParseExact(metadata[..8], "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            ? date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+            : "—";
+    }
+
     public const string ProjectUrl = "https://github.com/AstralMemory/RevoHelper";
     public const string DownloadsUrl = ProjectUrl + "/releases";
     public const string FeedbackUrl = ProjectUrl + "/issues";

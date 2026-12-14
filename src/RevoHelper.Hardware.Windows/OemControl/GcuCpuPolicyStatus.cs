@@ -22,4 +22,17 @@ public sealed record GcuCpuPolicyStatus(
     public bool HasCpuPowerLimitSnapshot { get; init; } = true;
 
     public bool SupportsTurboStrategies => Extreme is 0 or 1 && Silent is 0 or 1;
+
+    /// <summary>
+    /// The packet that answered a read, when the fields above were merged with values kept from earlier packets for
+    /// display; null when every field came in this answer. Whether a write took effect, and the state a write or a
+    /// rollback starts from, are judged from <see cref="GetAnswer"/> only: a kept value is never evidence.
+    /// </summary>
+    public GcuCpuPolicyStatus? Packet { get; init; }
+
+    /// <summary>
+    /// The fields this read's own answer carried. A method, not a property: a record prints and serializes its
+    /// properties, and the answer of a status that is its own answer would recurse.
+    /// </summary>
+    public GcuCpuPolicyStatus GetAnswer() => Packet ?? this;
 }

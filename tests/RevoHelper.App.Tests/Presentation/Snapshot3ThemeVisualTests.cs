@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
@@ -32,12 +33,12 @@ public sealed class Snapshot3ThemeVisualTests
             {
                 var host = ArrangeOffline(window, vm, drawer: false);
                 var root = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));
-                var title = Assert.IsType<TextBlock>(window.FindName("HomeTitle"));
+                var title = Assert.IsType<TextBlock>(window.FindName("HomeBrandTitle"));
                 Assert.Equal(580, root.Width);
                 Assert.Equal(550, root.Height);
                 Assert.Equal(580, host.ActualWidth);
                 Assert.Equal(550, host.ActualHeight);
-                Assert.Equal(LocalizedUiCopy.For(language).HomeTitle, title.Text);
+                AssertProfileGroup(window, LocalizedUiCopy.For(language).HomeTitle);
                 Assert.True(Contrast(ReadColor(title.Foreground), ReadColor(root.Background)) >= 7,
                     "The main title must stay readable against its neutral surface.");
 
@@ -45,6 +46,50 @@ public sealed class Snapshot3ThemeVisualTests
                 AssertPastelProfile(window, "BalancedProfileRadio", "#DCEEFF");
                 AssertPastelProfile(window, "TurboProfileRadio", "#EEDCFF");
                 AssertPastelProfile(window, "CustomProfileRadio", "#FFF0D8");
+            }
+            finally { window.Close(); }
+        });
+    }
+
+    // The selected card must stand out from the window and from the other cards in both themes. A dark outline
+    // vanished against the dark window, and the light outline that replaced it barely showed on the pastel fill. So
+    // the edge stays dark against the pastel, and in dark mode a light ring outside the card faces the window.
+    [Theory]
+    [InlineData(AppTheme.Light)]
+    [InlineData(AppTheme.Dark)]
+    public void Home_SelectedModeCardOutlineStandsOutInBothThemes(string theme)
+    {
+        RunOnSta(() =>
+        {
+            var vm = CreateViewModel(new ApplicationSettings(UiThemeCode: theme), new MemorySettings());
+            var window = new MainWindow(vm) { AllowApplicationClose = true };
+            try
+            {
+                var host = ArrangeOffline(window, vm, drawer: false);
+                var surface = ReadColor(Assert.IsType<Border>(window.FindName("WindowLogicalRoot")).Background);
+                var selected = Assert.IsType<RadioButton>(window.FindName("OfficeProfileRadio"));
+                var other = Assert.IsType<RadioButton>(window.FindName("BalancedProfileRadio"));
+                selected.IsChecked = true;
+                other.IsChecked = false;
+                Flush(host);
+
+                var selectedCard = CardOf(selected);
+                var edge = ReadColor(selectedCard.BorderBrush);
+                var ring = Assert.IsType<Border>(selected.Template.FindName("SelectionRing", selected));
+                var ringColor = ReadColor(ring.BorderBrush);
+                var ringShows = ring.Visibility == Visibility.Visible && ringColor.A == 255;
+                Assert.Equal(theme == AppTheme.Dark, ringShows);
+                Assert.Equal(Visibility.Collapsed,
+                    Assert.IsType<Border>(other.Template.FindName("SelectionRing", other)).Visibility);
+                var selectedContrast = Contrast(ringShows ? ringColor : edge, surface);
+                var otherContrast = Contrast(ReadColor(CardOf(other).BorderBrush), surface);
+                var edgeContrast = Contrast(edge, ReadColor(selectedCard.Background));
+                Assert.Equal(2, selectedCard.BorderThickness.Left);
+                Assert.True(edgeContrast >= 3, $"The selected edge needs 3:1 against its pastel fill in {theme}, got {edgeContrast:0.0}.");
+                Assert.True(selectedContrast >= 3, $"The selected outline needs 3:1 against the {theme} window, got {selectedContrast:0.0}.");
+                Assert.True(selectedContrast >= otherContrast + 2,
+                    $"The selected outline ({selectedContrast:0.0}) must stand out from the others ({otherContrast:0.0}) in {theme}.");
+                AssertPastelProfile(window, "OfficeProfileRadio", "#DDF8E8");
             }
             finally { window.Close(); }
         });
@@ -62,15 +107,15 @@ public sealed class Snapshot3ThemeVisualTests
             {
                 var host = ArrangeOffline(window, vm, drawer: false);
                 var root = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));
-                var title = Assert.IsType<TextBlock>(window.FindName("HomeTitle"));
+                var title = Assert.IsType<TextBlock>(window.FindName("HomeBrandTitle"));
                 var lightSurface = ReadColor(root.Background);
                 var lightForeground = ReadColor(title.Foreground);
-                Assert.Equal(LocalizedUiCopy.Chinese.HomeTitle, title.Text);
+                AssertProfileGroup(window, LocalizedUiCopy.Chinese.HomeTitle);
 
                 vm.SelectedUiLanguageCode = "en-US";
                 vm.SelectedUiThemeCode = AppTheme.Dark;
                 Flush(host);
-                Assert.Equal(LocalizedUiCopy.English.HomeTitle, title.Text);
+                AssertProfileGroup(window, LocalizedUiCopy.English.HomeTitle);
                 Assert.NotEqual(lightSurface, ReadColor(root.Background));
                 Assert.NotEqual(lightForeground, ReadColor(title.Foreground));
                 Assert.True(Contrast(ReadColor(title.Foreground), ReadColor(root.Background)) >= 7);
@@ -81,7 +126,7 @@ public sealed class Snapshot3ThemeVisualTests
                 vm.SelectedUiLanguageCode = "zh-CN";
                 vm.SelectedUiThemeCode = AppTheme.Light;
                 Flush(host);
-                Assert.Equal(LocalizedUiCopy.Chinese.HomeTitle, title.Text);
+                AssertProfileGroup(window, LocalizedUiCopy.Chinese.HomeTitle);
                 Assert.Equal(lightSurface, ReadColor(root.Background));
                 Assert.Equal(lightForeground, ReadColor(title.Foreground));
                 Assert.Equal(580, root.Width);
@@ -164,6 +209,31 @@ public sealed class Snapshot3ThemeVisualTests
         host.Arrange(new Rect(size));
         Flush(host);
         return host;
+    }
+
+    // The old heading no longer takes a line; screen readers still get it as the name of the group that holds
+    // the four mode cards, and the group adds no tab stop.
+    private static void AssertProfileGroup(MainWindow window, string expectedName)
+    {
+        var group = Assert.IsType<GroupBox>(window.FindName("ProfileModeGroup"));
+        Assert.False(group.Focusable);
+        Assert.False(group.IsTabStop);
+        var peer = UIElementAutomationPeer.CreatePeerForElement(group);
+        Assert.Equal(AutomationControlType.Group, peer.GetAutomationControlType());
+        Assert.Equal(expectedName, peer.GetName());
+        var options = peer.GetChildren()
+            .Where(child => child.GetAutomationControlType() == AutomationControlType.RadioButton)
+            .Select(child => child.GetName())
+            .ToArray();
+        foreach (var name in new[] { "OfficeProfileRadio", "BalancedProfileRadio", "TurboProfileRadio", "CustomProfileRadio" })
+            Assert.Contains(Assert.IsType<string>(Assert.IsType<RadioButton>(window.FindName(name)).Content), options);
+        Assert.DoesNotContain(Descendants(Ancestors(group).Last()), element => element is TextBlock text && text.Text == expectedName);
+    }
+
+    private static Border CardOf(RadioButton profile)
+    {
+        profile.ApplyTemplate();
+        return Assert.IsType<Border>(profile.Template.FindName("Card", profile));
     }
 
     private static void AssertPastelProfile(MainWindow window, string name, string expectedColor)

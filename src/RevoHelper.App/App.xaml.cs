@@ -33,6 +33,8 @@ public partial class App : Application
     private CancellationTokenSource? telemetryCancellation;
     private Task? telemetryTask;
     private IOemStatusSource? oemStatusSource;
+    // The key fields each status topic last reported, as logged; touched on the UI thread only.
+    private readonly Dictionary<string, string> loggedKeyFields = [];
     private CancellationTokenSource? oemStatusCancellation;
     private Task? oemStatusTask;
     private SystemTrayController? systemTrayController;
@@ -63,6 +65,7 @@ public partial class App : Application
     // The view model's only way to write the manual frequency limit.
     private FrequencyWriteGate? frequencyWriteGate;
     private WindowsProcessorBoostController? processorBoostController;
+    private AmdCurveSessionStore? amdCurveSession;
     private PerformanceMonitorController? performanceMonitor;
     private bool previewOnly;
     // Set in the charge-limit worker process only: the limit runs on a thread of its own.
@@ -111,6 +114,10 @@ public partial class App : Application
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             // The limit runs on a thread of its own: this one keeps answering Windows (OnSessionEnding).
             holdWorkerThread = HoldChargeHost.StartThread(e.Args, code => Dispatcher.BeginInvoke(() => Shutdown(code)));
+            // The worker's own share of Task Manager's figure (memory-charge-worker.log), off both of those threads;
+            // the owner is the main process whose memory-main.log lines go with these.
+            var owner = e.Args.Length > 2 && int.TryParse(e.Args[2], out var ownerId) ? $"owner={ownerId}" : "";
+            _ = Task.Run(() => MemoryDiagnostics.LogAsync("charge-worker", () => owner, CancellationToken.None));
             return;
         }
         if (ExperimentalChargeHelperHost.IsHelper(e.Args))
@@ -202,6 +209,14 @@ public partial class App : Application
         }
 
         RuntimeDiagnosticLog.Write("startup", $"version={typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}");
+        // Task Manager's figure, split up on the machine itself (memory-main.log beside runtime.log).
+        _ = MemoryDiagnostics.LogAsync("main", () => MainWindow switch
+        {
+            null => "window=none",
+            { IsVisible: false } => "window=hidden",
+            { WindowState: WindowState.Minimized } => "window=minimized",
+            _ => "window=shown"
+        }, applicationLifetime.Token);
         var gcuStatusSource = new GcuMqttStatusSource();
         oemStatusSource = gcuStatusSource;
         var gpuOutputController = new GcuGpuOutputModeController(
@@ -300,6 +315,11 @@ public partial class App : Application
             ? "unavailable"
             : $"P class {processorCoreClasses.PerformanceClass}: {processorCoreClasses.PerformanceCores} cores; " +
               $"lower classes: {processorCoreClasses.EfficiencyCores} cores");
+        // AMD Curve Optimizer Beta: main process only. The controller is created on the first click on a listed
+        // model; nothing reads or writes the processor before that.
+        var amdCurveSessionId = Guid.NewGuid();
+        amdCurveSession = new AmdCurveSessionStore(Path.Combine(settingsDirectory, AmdCurveSessionStore.FileName), amdCurveSessionId);
+        var amdCurveJournal = amdCurveSession;
         var viewModel = new MainWindowViewModel(
             dashboard,
             settings,
@@ -311,7 +331,7 @@ public partial class App : Application
             gpuOutputController,
             frequencyWriteGate,
             conflictServiceManager: new WindowsConflictServiceManager(),
-            quickControlsController: new GcuQuickControlsController(gcuStatusSource),
+            quickControlsController: new GcuQuickControlsController(gcuStatusSource, diagnostic: RuntimeDiagnosticLog.Write),
             displayController: displayController,
             officialConsoleRunningProbe: controlConflictDetector.IsOfficialConsoleRunning,
             customPerformanceController: new GcuCustomPerformanceController(gcuStatusSource,
@@ -336,14 +356,23 @@ public partial class App : Application
                 RuntimeDiagnosticLog.DirectoryPath,
                 ChargeSessionFiles.Root),
             processorCoreClasses: processorCoreClasses,
-            officialFrontendExit: officialFrontendExit);
+            officialFrontendExit: officialFrontendExit,
+            amdTestPowerStatus: WindowsGpuDiagnosticSystemReader.ReadPowerStatus,
+            amdCurveFactory: identity => new AmdCurveController(
+                identity,
+                new SignedAmdCurveModules(),
+                new WindowsPciBusLock(),
+                WindowsProcessorTopologyReader.Read,
+                amdCurveJournal,
+                amdCurveSessionId),
+            amdCurveSession: amdCurveSession);
         var window = new MainWindow(viewModel);
         mainViewModel = viewModel;
         // After sign-in the official service starts its tray later than RevoHelper. A manual start
         // only closes what ran before the conflict check, to keep RevoHelper light.
         if (startupFrontendWatch is not null) viewModel.StartOfficialConsoleWatch(startupFrontendWatch);
         // Started by hand before the official service is up: that service opens its tray once it starts.
-        else if (officialService.Missing) WatchOfficialTrayAgain(viewModel, "a start before the official service");
+        else if (officialService.Missing) viewModel.WatchOfficialTrayAgain("a start before the official service");
 
         MainWindow = window;
         performanceMonitor = new PerformanceMonitorController(Path.Combine(settingsDirectory, "performance-monitor.json"), viewModel.Monitor);
@@ -372,6 +401,7 @@ public partial class App : Application
         }
         lastPowerLineStatus = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus;
         SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
+        SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
 
         StartTelemetry(viewModel);
         StartOemStatus(viewModel);
@@ -649,12 +679,15 @@ public partial class App : Application
         // memory and is lost, so that override stays until a restart: an OEM mode change does
         // not reprogram the register on every device.
         var performanceQuiet = mainViewModel?.TryClaimForExitRecovery() ?? true;
+        // Only a flag: the curve itself is left as it is (a restart returns it to the BIOS).
+        amdCurveSession?.MarkCleanExit();
         frequencyWriteGate?.BeginShutdown();
         if (!performanceQuiet)
             RuntimeDiagnosticLog.Write("exit-recovery",
                 "A performance change was still running at exit: frequency and Boost restores skipped with their records kept for the next start; the direct PL override was not undone.");
         systemTrayController?.Dispose();
         SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
+        SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
         using (var displayTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
             BoundedShutdown.Run(() => displayController.StopAndRestoreAsync(displayTimeout.Token).AsTask(),
                 TimeSpan.FromSeconds(3));
@@ -732,6 +765,7 @@ public partial class App : Application
         telemetryTask = pump.RunAsync(
             snapshot =>
             {
+                viewModel.ObserveAmdCurveTestTelemetry(snapshot);
                 performanceMonitor?.Publish(snapshot);
                 displayUpdates.Publish(snapshot);
                 _ = experiments?.ObserveAsync(snapshot);
@@ -768,6 +802,7 @@ public partial class App : Application
     {
         oemStatusSource ??= new GcuMqttStatusSource();
         oemStatusCancellation = new CancellationTokenSource();
+        bool hadControlSession = false;
         oemStatusTask = oemStatusSource.RunAsync(
             update =>
             {
@@ -775,6 +810,9 @@ public partial class App : Application
                     performanceMonitor?.PublishOemCpuTemperature(cpuSample.Status.TemperatureC);
                 if (update is OemConnectionStateUpdate connection)
                     RuntimeDiagnosticLog.Write("gcu-connection", $"{connection.State}: {connection.Message}");
+                // A mode chosen in the official console or its tray reaches RevoHelper only through this watch.
+                if (update is OemModeCommandHintUpdate hint)
+                    RuntimeDiagnosticLog.Write("mode-command-hint", $"action={hint.Action} result={hint.Result}");
                 Dispatcher.BeginInvoke(() =>
                 {
                     switch (update)
@@ -802,10 +840,24 @@ public partial class App : Application
                         case OemLightingZoneUpdate lighting:
                             viewModel.ApplyLightingZoneState(lighting.Zone, lighting.State);
                             break;
+                        case OemKeyControlsUpdate keys:
+                            // Once per change: what each topic said, so a test shows whether a switch made
+                            // elsewhere reached RevoHelper. Field states only, never the packet.
+                            if (!loggedKeyFields.TryGetValue(keys.Topic, out var logged) || logged != keys.Fields)
+                            {
+                                loggedKeyFields[keys.Topic] = keys.Fields;
+                                RuntimeDiagnosticLog.Write("key-status", $"{keys.Topic} {keys.Fields}");
+                            }
+                            viewModel.ApplyKeyControlsUpdate(keys.Toggles, keys.Shortcuts);
+                            break;
                         case OemControlSessionUpdate:
-                            // The channel connects again after any drop; only a new service process opens the tray.
-                            if (officialService.LookAgain())
-                                WatchOfficialTrayAgain(viewModel, "a new process of the official service");
+                            var serviceChanged = officialService.LookAgain();
+                            // Only a new service process renews the tray's close budget: a session that keeps
+                            // reconnecting must not keep renewing it.
+                            if (hadControlSession)
+                                _ = viewModel.OnDesktopReturnAsync("GCU reconnected", renewTrayBudget: serviceChanged);
+                            else if (serviceChanged) viewModel.WatchOfficialTrayAgain("official service started");
+                            hadControlSession = true;
                             StartDeferredHardwareDiscovery(viewModel);
                             if (oemStatusSource is GcuMqttStatusSource source && capabilityGpuOutputController is { } gpu)
                                 StartRuntimeCapabilityProbe(source, gpu, viewModel);
@@ -919,30 +971,38 @@ public partial class App : Application
         return merged;
     }
 
+    private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)
+    {
+        if (e.Reason == SessionSwitchReason.SessionUnlock && mainViewModel is { } vm)
+            Dispatcher.BeginInvoke(() => _ = vm.OnDesktopReturnAsync("unlock"));
+    }
+
     private void SystemEvents_PowerModeChanged(object sender, PowerModeChangedEventArgs e)
     {
         if (mainViewModel is null) return;
         var powerLineStatus = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus;
+        var sourceChanged = powerLineStatus != lastPowerLineStatus;
+        // Before the charge limit reacts: a click made before this change must see it.
+        if (sourceChanged) mainViewModel.NotePowerSourceChanged();
         _ = UpdateChargePowerAvailabilityAsync(e.Mode != PowerModes.Suspend
             && powerLineStatus == System.Windows.Forms.PowerLineStatus.Online);
-        var sourceChanged = powerLineStatus != lastPowerLineStatus;
+        if (sourceChanged || e.Mode is PowerModes.Suspend or PowerModes.Resume) mainViewModel.NoteAmdTestConditionChange();
         if (e.Mode is PowerModes.Suspend or PowerModes.Resume || powerLineStatus != lastPowerLineStatus)
             _ = experiments?.PauseAutomaticallyAsync("供电或睡眠状态发生变化，动态节能已暂停。");
         lastPowerLineStatus = powerLineStatus;
         if (e.Mode is PowerModes.Resume)
         {
-            Dispatcher.BeginInvoke(() => WatchOfficialTrayAgain(mainViewModel, "a wake"));
             Dispatcher.BeginInvoke(() =>
                 _ = mainViewModel.SynchronizeControlSessionAsync(CancellationToken.None));
             Dispatcher.BeginInvoke(() =>
-                _ = mainViewModel.TryAutoConnectLiquidCoolingAsync(CancellationToken.None));
+                _ = mainViewModel.OnDesktopReturnAsync("resume"));
         }
         if (e.Mode is PowerModes.StatusChange && sourceChanged
             && powerLineStatus == System.Windows.Forms.PowerLineStatus.Online)
         {
             // Mains power is back: the cooler is usually powered from the same socket.
             Dispatcher.BeginInvoke(() =>
-                _ = mainViewModel.TryAutoConnectLiquidCoolingAsync(CancellationToken.None));
+                _ = mainViewModel.TryAutoConnectLiquidCoolingAsync(CancellationToken.None, "AC restored"));
             if (chargeResumeWaitingForPower)
                 _ = ResumeChargeLimitAsync(mainViewModel, TimeSpan.FromSeconds(3));
         }
@@ -951,16 +1011,6 @@ public partial class App : Application
             Dispatcher.BeginInvoke(() =>
                 _ = ApplyAutomaticRefreshRateForCurrentPowerSourceAsync(mainViewModel));
         }
-    }
-
-    // After a wake or with a new process the official service opens its tray again, about half a
-    // minute later (seen on 2026-11-26: GCUService started again 31 s after the wake, its tray 16 s
-    // after that). With long-term exit on, the tray is looked for then as after sign-in; a watch
-    // already running gets that time for the tray.
-    private static void WatchOfficialTrayAgain(MainWindowViewModel viewModel, string after)
-    {
-        if (viewModel.WatchOfficialTrayAgain())
-            RuntimeDiagnosticLog.Write("official-exit", "looking for the tray after " + after);
     }
 
     private async Task UpdateChargePowerAvailabilityAsync(bool available)

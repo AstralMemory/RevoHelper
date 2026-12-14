@@ -24,6 +24,8 @@ public sealed class PerformanceModeRetryTests
     [InlineData("CustomProfileOneRadio", "CustomProfile_Click")]
     [InlineData("CustomProfileTwoRadio", "CustomProfile_Click")]
     [InlineData("CustomProfileThreeRadio", "CustomProfile_Click")]
+    [InlineData("CustomProfileFourRadio", "CustomProfile_Click")]
+    [InlineData("CustomProfileFiveRadio", "CustomProfile_Click")]
     public void RealModeControls_UseOnlyExplicitClickForRequests(string name, string handler)
     {
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";

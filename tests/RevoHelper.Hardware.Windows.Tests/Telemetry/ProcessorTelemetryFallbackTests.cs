@@ -39,6 +39,8 @@ public sealed class ProcessorTelemetryFallbackTests
         Assert.Equal(35.1, cpu.PowerWatts);
         Assert.Equal(66.1, cpu.ZoneTemperatureC);
         Assert.Null(cpu.TemperatureC);
+        Assert.Equal(CpuReadingSource.Windows, cpu.PowerSource);
+        Assert.Equal(CpuReadingSource.Windows, cpu.FrequencySource);
     }
 
     [Fact]
@@ -54,12 +56,16 @@ public sealed class ProcessorTelemetryFallbackTests
     [Fact]
     public void TheSensorLibraryAlwaysWinsOverWindows()
     {
-        var cpu = Fill([Cpu(12, 61, 24, 4277)]).Single();
+        var cpu = Fill([Cpu(12, 61, 24, 4277) with {
+            PowerSource = CpuReadingSource.HardwareSensor, FrequencySource = CpuReadingSource.HardwareSensor
+        }]).Single();
 
         Assert.Equal(12, cpu.UsagePercent);
         Assert.Equal(4277, cpu.FrequencyMhz);
         Assert.Equal(24, cpu.PowerWatts);
         Assert.Null(cpu.ZoneTemperatureC);
+        Assert.Equal(CpuReadingSource.HardwareSensor, cpu.PowerSource);
+        Assert.Equal(CpuReadingSource.HardwareSensor, cpu.FrequencySource);
     }
 
     [Fact]
@@ -92,6 +98,8 @@ public sealed class ProcessorTelemetryFallbackTests
         Assert.Equal(1, calls);
         Assert.Equal(22, noPdh.UsagePercent);
         Assert.Equal(3100, noPdh.FrequencyMhz);
+        Assert.Equal(CpuReadingSource.Windows, noPdh.FrequencySource);
+        Assert.Equal(CpuReadingSource.Unknown, noPdh.PowerSource);
     }
 
     [Fact]

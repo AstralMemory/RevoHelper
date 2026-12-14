@@ -2,7 +2,7 @@
 
 轻量、免费且开源的机械革命笔记本第三方控制台。在官方控制台的功能基础上拓展更多功能，且性能开销更低、启动更快。
 
-**当前最新版本：V1.0.9 正式版**
+**当前最新版本：V1.1.0 正式版**
 
 ## 产品预览
 
@@ -17,7 +17,8 @@
 
 ## 主要功能与改进（相较官方控制台含独有功能）
 
-- **性能调度与功耗调整**：切换办公、平衡、狂暴和自定义模式；在机型允许的范围内，基于官方性能预设调整 CPU 功耗上限、限制 CPU 频率（处理器有大小核时可分别限制 P 核与 E 核），以及修改 CPU 睿频（Boost）策略。
+- **性能调度与功耗调整**：切换办公、平衡、狂暴和自定义模式（最多 5 个自定义方案）；在机型允许的范围内，基于官方性能预设调整 CPU 功耗上限、限制 CPU 频率（每个档位分别保存，处理器有大小核时可分别限制 P 核与 E 核），以及修改 CPU 睿频（Boost）策略。
+- **AMD 曲线优化（Beta）**：部分搭载 AMD 锐龙 HX 处理器的机型（蛟龙 16 Pro 系列、苍龙 16 Pro、苍龙 18 Pro 和苍龙 16 Ultra，具体处理器见 V1.1.0 更新日志）可以在“性能调整”里给所有核心统一设置曲线偏移。需要电脑上已经装好 PawnIO 驱动；只在点“应用”时发送，不会自动应用，退出 RevoHelper 也不会还原，重启电脑后回到 BIOS 的设置。目前还没有在 AMD 笔记本上实测，调校可能引起死机或重启，请先保存工作。
 - **性能监控横条**：通过可置顶的外置小横条显示 FPS，以及 CPU / GPU 的温度、使用率、功耗和频率；不向游戏或程序注入代码，也不限于在游戏中使用。
 - **显卡输出与屏幕设置**：优化显卡输出模式切换后的重启交互，并提供更多刷新率档位；可在“显示 → 刷新率”打开“自动刷新率”，用电池时切到最低刷新率，接电后恢复所选刷新率（默认关闭）。具体选项取决于机型与屏幕支持情况。
 - **灯光与常用设置**：集中调整支持的键盘、灯带、LOGO 和水冷灯光，已开始制作面向自定义的设计（灯光这项还在开发）
@@ -38,15 +39,15 @@
 - **参数调整**：功耗与频率受机型限制，超频可能导致不稳定。手动 CPU 频率限制在程序运行期间生效，正常退出时恢复。
 - **登录前连接水冷**：不安装也会在登录后自动连接水冷。需要开机登录前就连上时，在水冷页点击“安装／修复”，RevoHelper 会把自身复制到系统目录并创建开机任务；不再内嵌或释放其它程序。
 - **联网与检查更新**：从 V1.0.4 起，除了与本机官方服务的本地通信，RevoHelper 只在检查更新时访问互联网。程序启动约 2 分钟后，读取本仓库 GitHub Releases 上最新正式版的版本号；成功后每天最多检查一次，失败则约 3 小时后重试。请求不带账号信息，不发送设备、硬件或使用数据，也不会下载、安装或运行任何内容。
-- **诊断报告**：如遇到问题，在“设置 → 故障排查”生成简短或完整的诊断报告，方便反馈问题。简短报告不超过 500 字，可以直接发 B 站私信或评论；报告不含用户名、电脑名、文件夹路径和网络地址，生成后先显示全文，复制或保存由你决定。
   - 发现新版本时，主页版本号旁会出现提示，点击打开“关于与公告”页，可选择 GitHub 下载或国内加速线路，是否更新由你决定。主页的刷新图标和“关于与公告”页可以随时手动检查。
   - “关于与公告”页的“加速线路 1”和“加速线路 2”分别打开第三方加速站 gh-proxy.com 和 gh-proxy.org 的版本列表，可自己选择版本和文件；不同网络下不一定都能打开，可逐个尝试。文件都转发自本仓库的 GitHub Releases，第三方页面上的广告与本项目无关。只有点击按钮时才会打开，检查更新不会经过这些服务。下载后可对照 Release 中的 SHA256 核对。
   - 部分网络无法连接 GitHub，此时检查会失败，但不影响其它功能，也不会弹出提示。如果当前版本已使用 15 天，且这段时间一直没能连上 GitHub，主页会提示一次“可能有新版本”。
   - 可在“设置 → 常规”关闭自动检查，关闭后程序不会自动联网。实现代码见 [`src/RevoHelper.App/Updates`](./src/RevoHelper.App/Updates)。
+- **诊断报告**：如遇到问题，在“设置 → 故障排查”生成简短或完整的诊断报告，方便反馈问题。简短报告不超过 500 字，可以直接发 B 站私信或评论；报告不含用户名、电脑名、文件夹路径和网络地址，生成后先显示全文，复制或保存由你决定。
 
 ## 快速开始：下载与运行
 
-1. 前往 [最新正式版](https://github.com/AstralMemory/RevoHelper/releases/latest)，下载运行包 `RevoHelper.v1.0.9.zip`，不要将 `Source Code` 源码包当作运行包。无法打开 GitHub 时，可在第三方加速站查看版本并下载：`https://gh-proxy.com/https://github.com/AstralMemory/RevoHelper`。
+1. 前往 [最新正式版](https://github.com/AstralMemory/RevoHelper/releases/latest)，下载运行包 `RevoHelper.v1.1.0.zip`，不要将 `Source Code` 源码包当作运行包。无法打开 GitHub 时，可在第三方加速站查看版本并下载：`https://gh-proxy.com/https://github.com/AstralMemory/RevoHelper`。
 2. 解压后运行 `RevoHelper.exe`，建议以管理员身份运行。**RevoHelper是绿色免安装的。**
 3. 系统需要 **Windows 11 64 位**和 [.NET 10 Desktop Runtime（桌面运行时）](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。若提示缺少运行库，请选择 **Desktop Runtime**，而不是普通 Runtime。
 
@@ -58,7 +59,7 @@
 
 本项目采用 **Vibe Coding** 开发方式：仅代码主要由Agent（ChatGPT/Claude）辅助编写，开发者则完全负责产品逻辑、方案与改动审批、UI 设计、实际测试和迭代维护。
 
-程序承诺永久免费使用。V1.0.9 应用源码已在本仓库公开，自有代码采用 [MIT 许可证](./LICENSE)，第三方组件遵循各自许可证，详见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
+程序承诺永久免费使用。V1.1.0 应用源码已在本仓库公开，自有代码采用 [MIT 许可证](./LICENSE)，第三方组件遵循各自许可证，详见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
 
 开发者可直接浏览 [应用源码](./src)，构建、测试与目录说明见 [BUILDING.md](./BUILDING.md)。
 
@@ -86,7 +87,7 @@
 
 RevoHelper is a lightweight, free and open-source third-party control panel for MECHREVO laptops. It extends the functionality of the official control panel, with lower overhead and faster startup.
 
-**Latest version: V1.0.9 — Stable Release**
+**Latest version: V1.1.0 — Stable Release**
 
 ### Product preview
 
@@ -99,9 +100,10 @@ The following images preview the application interface (The UI text in the image
   </tr>
 </table>
 
-### Main features and improvements (including exclusive features)
+### Main features and improvements (including features the official control panel lacks)
 
-- **Performance scheduling and power adjustments:** Switch between Office, Balanced, Turbo and Custom modes. Within the limits supported by the laptop, adjust CPU power limits, limit CPU frequency (separately for P-cores and E-cores on processors that have both) and change processor Boost policies based on the official performance presets.
+- **Performance scheduling and power adjustments:** Switch between Office, Balanced, Turbo and Custom modes (up to five custom plans). Within the limits supported by the laptop, adjust CPU power limits, limit CPU frequency (saved per mode, and separately for P-cores and E-cores on processors that have both) and change processor Boost policies based on the official performance presets.
+- **AMD Curve Optimizer (Beta):** On some models with AMD Ryzen HX processors (the Jiaolong 16 Pro series, Canglong 16 Pro, Canglong 18 Pro and Canglong 16 Ultra; see the V1.1.0 changelog for the exact processors), one curve offset for all cores can be set under Performance. The PawnIO driver must already be installed. The offset is sent only when you click Apply and is never applied automatically; exiting RevoHelper does not undo it, and restarting the laptop returns to the BIOS setting. It has not yet been tested on an AMD laptop, and tuning can cause freezes or restarts, so save your work first.
 - **Performance monitoring bar:** Display FPS and CPU / GPU temperatures, utilization, power and clock speeds in an external bar that can stay on top. It does not inject code into games or applications and is not limited to use in games.
 - **GPU output and display settings:** Improved restart handling after switching GPU output modes, with more refresh-rate options. Turn on "Automatic refresh rate" under Display → Refresh rate to use the lowest rate on battery and return to your chosen rate on AC (off by default). Available options depend on the laptop and display.
 - **Lighting and common settings:** Adjust supported keyboard, light-bar, logo and liquid-cooler lighting in one place, without being limited to the official default presets.
@@ -109,13 +111,12 @@ The following images preview the application interface (The UI text in the image
 - **Liquid-cooling control and reconnection:** A Smart Control switch and four manual strategies—Quieter, Quiet, Balanced and Maximum—are available. After an unexpected disconnect, reconnection to the same previously connected device is attempted for up to 10 minutes, at intervals of at least 3 seconds. Manual disconnection, changing devices, priming or resetting cancels the corresponding reconnection attempt.
 - **Automatic cooler connection when power returns:** When mains power is connected, RevoHelper tries to connect the saved liquid-cooling device automatically. This can be turned off on the liquid-cooling page.
 - **Lower overhead:** On the developer's system, memory usage peaks at nearly 200 MB during startup and drops to around 70 MB in the background. Actual usage varies with operating conditions.
-- **Diagnostic report:** Under Settings → Troubleshooting, generate a brief or full report for feedback. The brief report stays within 500 characters, so it fits in a Bilibili message or comment. Reports leave out user names, computer names, folder paths and network addresses; the full text is shown first, and copying or saving is up to you.
 - **Exiting the official control panel:** Under Settings → General, “Exit official console” closes the official Control Center's window and tray icon with one click; turn on “Always exit” to close them every time RevoHelper starts. Only the interface is closed: its background services keep running, so modes, fans and lighting still work. Uninstalling the official Control Center is not recommended, since these features rely on its background services.
 - **Other tools:** Scheduled shutdown, dynamic power saving and other features.
 
 ### Before you use RevoHelper
 
-- **Coexistence with the official control panel:** If both applications change the same setting, the result that actually takes effect on the laptop is what matters.
+- **Coexistence with the official control panel:** If both applications change the same setting, the result that actually takes effect on the laptop is what matters, and the two usually stay in sync. RevoHelper also keeps working after the official control panel has been exited; you can use “Always exit” in Settings.
 - **Fan curves:** Fan curves in the official preset modes usually cannot be adjusted and are therefore shown for reference only. Use a supported Custom mode to modify them.
 - **Battery protection and charge limiting:** Official protection modes and setting an arbitrary charging-percentage limit are different features. The charge limit is off by default; switching or applying takes a few seconds. Above the limit the charge is held where it is and never discharged; three percent below the limit charging resumes and stops again at the limit. Limiting continues while minimized or hidden to the tray, pauses when unplugged or asleep and resumes afterwards; an actual exit returns to normal charging.
 - **How the limit works and where it ends:** It uses the firmware's own hold feature, leaves the platform state alone and does not affect fans, power or keys. If the limit has been reached when Windows shuts down, it stays applied for up to 3 days; the battery does not charge during that time, and opening RevoHelper returns to normal management. It does not limit while RevoHelper is not running; after an unexpected end it holds for about 30 minutes at most. Tested on the developer's YAOSHI laptop, which does not establish effectiveness on every laptop.
@@ -127,10 +128,11 @@ The following images preview the application interface (The UI text in the image
   - On the About page, “Mirror 1” and “Mirror 2” open the release list on the third-party relays gh-proxy.com and gh-proxy.org, where you choose a version and file; they may not open on every network, so try each. The files come from this repository's GitHub Releases, and ads on those third-party pages are not ours. They open only when you click them; update checks never use them. You can compare the SHA256 listed in each Release.
   - Some networks cannot reach GitHub. The check then fails without affecting other features or showing a popup. If the current version has been in use for 15 days without ever reaching GitHub in that time, the home screen shows “Maybe a new version” once.
   - You can turn off automatic checks under Settings → General; the app then does not go online on its own. See [`src/RevoHelper.App/Updates`](./src/RevoHelper.App/Updates) for the implementation.
+- **Diagnostic report:** If you run into a problem, generate a brief or full report under Settings → Troubleshooting for feedback. The brief report stays within 500 characters, so it fits in a Bilibili message or comment. Reports leave out user names, computer names, folder paths and network addresses; the full text is shown first, and copying or saving is up to you.
 
 ### Quick start: download and run
 
-1. Go to the [latest stable release](https://github.com/AstralMemory/RevoHelper/releases/latest) and download the application package, `RevoHelper.v1.0.9.zip`. Do not use the `Source Code` archive as the application package. If GitHub is unreachable, releases can also be viewed and downloaded through a third-party mirror: `https://gh-proxy.com/https://github.com/AstralMemory/RevoHelper`.
+1. Go to the [latest stable release](https://github.com/AstralMemory/RevoHelper/releases/latest) and download the application package, `RevoHelper.v1.1.0.zip`. Do not use the `Source Code` archive as the application package. If GitHub is unreachable, releases can also be viewed and downloaded through a third-party mirror: `https://gh-proxy.com/https://github.com/AstralMemory/RevoHelper`.
 2. Extract the archive and run `RevoHelper.exe`. Running as administrator is recommended. **RevoHelper is portable and requires no installation.**
 3. You need **64-bit Windows 11** and the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). If prompted to install a missing runtime, choose **Desktop Runtime**, not the standard Runtime.
 
@@ -142,7 +144,7 @@ Developed and maintained by [Astral Memory](https://github.com/AstralMemory).
 
 The project uses a **Vibe Coding** development workflow: code is primarily written with assistance from agents (ChatGPT/Claude), while the developer takes full responsibility for product logic, proposals and change approval, UI design, hands-on testing and ongoing maintenance.
 
-The program is committed to remaining free permanently. The V1.0.9 application source code is available in this repository. The project's own code uses the [MIT License](./LICENSE); third-party components retain their respective licenses. See the [third-party notices](./THIRD_PARTY_NOTICES.md).
+The program is committed to remaining free permanently. The V1.1.0 application source code is available in this repository. The project's own code uses the [MIT License](./LICENSE); third-party components retain their respective licenses. See the [third-party notices](./THIRD_PARTY_NOTICES.md).
 
 Developers can browse the [application source](./src). See [BUILDING.md](./BUILDING.md) for build and test instructions and a guide to the directory structure.
 

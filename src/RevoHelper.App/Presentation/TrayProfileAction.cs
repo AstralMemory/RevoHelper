@@ -14,6 +14,8 @@ public sealed record TrayProfileAction(string Label, PlatformModeSelection Selec
         new("狂暴模式 · 高能", new(PlatformMode.TurboHigh), "#9339DB"),
         new("自定义方案 1", new(PlatformMode.Custom, 1), "#D58A00"),
         new("自定义方案 2", new(PlatformMode.Custom, 2), "#D58A00"),
-        new("自定义方案 3", new(PlatformMode.Custom, 3), "#D58A00")
+        new("自定义方案 3", new(PlatformMode.Custom, 3), "#D58A00"),
+        new("自定义方案 4", new(PlatformMode.Custom, 4), "#D58A00"),
+        new("自定义方案 5", new(PlatformMode.Custom, 5), "#D58A00")
     ];
 }

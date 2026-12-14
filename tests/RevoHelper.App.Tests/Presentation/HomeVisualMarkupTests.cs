@@ -226,14 +226,31 @@ public sealed class HomeVisualMarkupTests
         }
     }
 
+    // S11: the rows take the space the blank band under the entry tiles used to hold, and the wider right padding
+    // keeps the readings off the right edge.
     [Fact]
-    public void DeviceRows_UseCompactHeightAndSpacing()
+    public void DeviceRows_UseTheirHeightSpacingAndRightInset()
     {
         var document = LoadMainWindowXaml();
         var row = FindNamedElement(document, "DeviceRowBorder");
 
-        Assert.Equal("50", (string?)row.Attribute("Height"));
-        Assert.Equal("0,0,0,4", (string?)row.Attribute("Margin"));
+        Assert.Equal("56", (string?)row.Attribute("Height"));
+        Assert.Equal("0,0,0,6", (string?)row.Attribute("Margin"));
+        Assert.Equal("9,4,20,4", (string?)row.Attribute("Padding"));
+    }
+
+    // S11: the four mode cards are only 5 px taller than in v1.0.9 (two 63 rows instead of 58) and fill the band, so
+    // their edges line up with the radar and the status card; the real layout is checked in HomeLayoutRenderTests.
+    [Fact]
+    public void ModeCards_FillTheBandWithOnlySlightlyTallerRows()
+    {
+        var group = FindNamedElement(LoadMainWindowXaml(), "ProfileModeGroup");
+        var cards = group.Elements().Single(element => element.Name.LocalName == "Grid");
+        Assert.Equal("126", (string?)group.Attribute("Height"));
+        Assert.Equal(("126", "Center"), ((string?)cards.Attribute("Height"), (string?)cards.Attribute("VerticalAlignment")));
+        var rows = cards.Elements().Single(element => element.Name.LocalName == "Grid.RowDefinitions").Elements()
+            .Select(row => (string?)row.Attribute("Height")).ToArray();
+        Assert.Equal(new[] { "63", "63" }, rows);
     }
 
     [Fact]
@@ -241,9 +258,11 @@ public sealed class HomeVisualMarkupTests
     {
         var document = LoadMainWindowXaml();
 
-        Assert.Contains(document.Descendants(), element =>
+        Assert.DoesNotContain(document.Descendants(), element =>
             element.Name.LocalName == "TextBlock" &&
             (string?)element.Attribute("Text") == "{Binding UiCopy.HomeTitle}");
+        Assert.Equal("{Binding UiCopy.HomeTitle}",
+            (string?)FindNamedElement(document, "ProfileModeGroup").Attribute("AutomationProperties.Name"));
         Assert.Contains(document.Descendants(), element =>
             element.Name.LocalName == "RadioButton" &&
             (string?)element.Attribute("Tag") == "balanced" &&
@@ -271,8 +290,9 @@ public sealed class HomeVisualMarkupTests
         var planPills = customEntry.Elements()
             .Where(element => element.Name.LocalName == "RadioButton")
             .ToArray();
-        Assert.Equal(3, planPills.Length);
-        Assert.Equal(["1", "2", "3"], planPills
+        // S13: five slots, like the official console.
+        Assert.Equal(5, planPills.Length);
+        Assert.Equal(["1", "2", "3", "4", "5"], planPills
             .Select(element => (string?)element.Attribute("Content"))
             .OfType<string>()
             .ToArray());
@@ -325,15 +345,21 @@ public sealed class HomeVisualMarkupTests
     }
 
     [Fact]
-    public void RadarHelp_IsCompactAndRadarGraphicIsShiftedSlightlyRight()
+    public void RadarHelp_IsCompactAndTheSmallerRadarSitsAtTheRight()
     {
         var document = LoadMainWindowXaml();
         var help = FindNamedElement(document, "RadarHelp");
         var radar = FindNamedElement(document, "RadarCanvas");
+        var scale = radar.Descendants().Single(element => element.Name.LocalName == "ScaleTransform");
 
         Assert.Equal("11", (string?)help.Attribute("Width"));
         Assert.Equal("11", (string?)help.Attribute("Height"));
-        Assert.Equal("34,2,0,0", (string?)radar.Attribute("Margin"));
+        Assert.Equal("Right", (string?)radar.Attribute("HorizontalAlignment"));
+        Assert.Equal(("102", "67"), ((string?)radar.Attribute("Width"), (string?)radar.Attribute("Height")));
+        // Only the drawing shrinks; the axis names keep their font size outside the scaled part.
+        Assert.Equal(("0.5", "0.5"), ((string?)scale.Attribute("ScaleX"), (string?)scale.Attribute("ScaleY")));
+        Assert.All(new[] { "RadarPerformanceLabel", "RadarTemperatureLabel" }, name =>
+            Assert.Equal("{StaticResource TypeMini}", (string?)FindNamedElement(radar, name).Attribute("FontSize")));
     }
 
     [Fact]
@@ -530,8 +556,7 @@ public sealed class HomeVisualMarkupTests
                  })
         {
             var button = FindNamedElement(drawer, name);
-            Assert.True(double.TryParse((string?)button.Attribute("FontSize"), out var fontSize));
-            Assert.InRange(fontSize, 8.0, 10.0);
+            Assert.Equal("{StaticResource TypeCaption}", (string?)button.Attribute("FontSize"));
         }
     }
 
@@ -750,7 +775,7 @@ public sealed class HomeVisualMarkupTests
         var marks = document.Descendants().Where(element =>
             element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "?").ToList();
 
-        Assert.Equal(10, marks.Count);
+        Assert.Equal(11, marks.Count);
         foreach (var mark in marks)
         {
             Assert.Equal("True", (string?)mark.Attribute(PresentationNamespace + "InkCenter.IsEnabled"));
@@ -801,7 +826,8 @@ public sealed class HomeVisualMarkupTests
     }
 
     // Snapshot 9 review: the P/E switch waits for the overall frequency limit, but its question mark
-    // must stay reachable, so only the switch is disabled and the title greys meanwhile.
+    // must stay reachable, so only the switch is disabled and the title greys meanwhile. S10: it also waits for a
+    // value, since "不限" is only offered as one cap for every core.
     [Fact]
     public void SeparateCoreLimit_DisablesOnlyItsSwitchUntilTheOverallLimitIsOn()
     {
@@ -809,13 +835,13 @@ public sealed class HomeVisualMarkupTests
         var toggle = FindNamedElement(row, "SeparateCoreFrequencyLimitToggle");
 
         Assert.Null(row.Attribute("IsEnabled"));
-        Assert.Equal("{Binding IsProcessorFrequencyLimitEnabled}", (string?)toggle.Attribute("IsEnabled"));
+        Assert.Equal("{Binding CanToggleSeparateCoreFrequencyLimits}", (string?)toggle.Attribute("IsEnabled"));
         Assert.Equal([toggle], row.Descendants().Where(element => element.Attribute("IsEnabled") is not null));
         var title = row.Descendants().First(element =>
             element.Name.LocalName == "TextBlock" && (string?)element.Attribute("Text") == "分别限制 P 核与 E 核");
         Assert.Null(title.Attribute("Foreground"));
         var dim = title.Descendants().Single(element => element.Name.LocalName == "DataTrigger");
-        Assert.Equal("{Binding IsProcessorFrequencyLimitEnabled}", (string?)dim.Attribute("Binding"));
+        Assert.Equal("{Binding CanToggleSeparateCoreFrequencyLimits}", (string?)dim.Attribute("Binding"));
         Assert.Equal("False", (string?)dim.Attribute("Value"));
         Assert.Equal("{DynamicResource MutedBrush}", (string?)dim.Elements().Single().Attribute("Value"));
         Assert.Equal(PresentationNamespace + "HelpMark", title.ElementsAfterSelf().Single().Name);
@@ -851,8 +877,8 @@ public sealed class HomeVisualMarkupTests
         Assert.Equal("Grid", FindNamedElement(document, "LiquidCoolingMonitorSection").Name.LocalName);
         Assert.Equal("Border", FindNamedElement(document, "LiquidCoolingDeviceSection").Name.LocalName);
         Assert.Equal("Border", FindNamedElement(document, "LiquidCoolingStrategySection").Name.LocalName);
-        Assert.Contains("风扇状态", drawerText, StringComparison.Ordinal);
-        Assert.Contains("水泵状态", drawerText, StringComparison.Ordinal);
+        Assert.Contains("风扇设定", drawerText, StringComparison.Ordinal);
+        Assert.Contains("水泵设定", drawerText, StringComparison.Ordinal);
         Assert.Contains("蓝牙设备", drawerText, StringComparison.Ordinal);
         Assert.Contains("连接", drawerText, StringComparison.Ordinal);
         Assert.Contains("断开", drawerText, StringComparison.Ordinal);
@@ -912,8 +938,8 @@ public sealed class HomeVisualMarkupTests
         var drawer = FindNamedElement(document, "LiquidCoolingDrawerContent");
 
         Assert.Equal("7,6,7,10", (string?)content.Attribute("Margin"));
-        Assert.Equal("14", (string?)fanValue.Attribute("FontSize"));
-        Assert.Equal("14", (string?)pumpValue.Attribute("FontSize"));
+        Assert.Equal("{StaticResource TypeTitle}", (string?)fanValue.Attribute("FontSize"));
+        Assert.Equal("{StaticResource TypeTitle}", (string?)pumpValue.Attribute("FontSize"));
         var smart = FindNamedElement(document, "LiquidCoolingSmartToggle");
         Assert.Equal("{StaticResource SettingsToggleStyle}", (string?)smart.Attribute("Style"));
         Assert.Equal("{Binding IsLiquidCoolingSmartStrategy, Mode=OneWay}", (string?)smart.Attribute("IsChecked"));
@@ -940,6 +966,9 @@ public sealed class HomeVisualMarkupTests
         Assert.Equal("Viewbox", runningIcon.Name.LocalName);
         Assert.Equal("Viewbox", warningIcon.Name.LocalName);
         Assert.Contains("LiquidCoolingPumpStatusText", pumpIndicator.ToString(), StringComparison.Ordinal);
+        // The green check follows the pump card's "on" wording, so renaming that value must move these triggers too.
+        foreach (var element in new[] { pumpIndicator, runningIcon, warningIcon })
+            Assert.Contains("Value=\"已开启\"", element.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("❋", fanIndicator.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("↻", pumpIndicator.ToString(), StringComparison.Ordinal);
     }
@@ -953,7 +982,7 @@ public sealed class HomeVisualMarkupTests
         var codeBehind = File.ReadAllText(LocateRepositoryFile("src", "RevoHelper.App", "MainWindow.xaml.cs"));
 
         Assert.DoesNotContain("监视器", drawerMarkup, StringComparison.Ordinal);
-        Assert.Contains("水冷箱风扇状态", drawerMarkup, StringComparison.Ordinal);
+        Assert.Contains("水冷箱风扇设定", drawerMarkup, StringComparison.Ordinal);
         Assert.Contains("智慧控制", drawerMarkup, StringComparison.Ordinal);
         Assert.Equal("CheckBox", FindNamedElement(document, "LiquidCoolingSmartToggle").Name.LocalName);
         Assert.Equal("Slider", FindNamedElement(document, "LiquidCoolingManualStrategySlider").Name.LocalName);
@@ -1016,7 +1045,7 @@ public sealed class HomeVisualMarkupTests
         Assert.Equal("Center", (string?)badge.Attribute("VerticalAlignment"));
         Assert.Equal("9,4,0,0", (string?)badge.Attribute("Margin"));
         Assert.Equal("72", (string?)badge.Attribute("MinWidth"));
-        Assert.Equal("10", (string?)status.Attribute("FontSize"));
+        Assert.Equal("{StaticResource TypeBody}", (string?)status.Attribute("FontSize"));
         Assert.Equal("{Binding PerformanceAccentSurfaceColor}", (string?)badge.Attribute("Background"));
         Assert.Equal("{Binding PerformanceAccentColor}", (string?)status.Attribute("Foreground"));
     }
@@ -1124,7 +1153,7 @@ public sealed class HomeVisualMarkupTests
         Assert.DoesNotContain(drawer.Descendants(), element =>
             (string?)element.Attribute("Click") == "ApplyPerformancePolicy_Click");
         Assert.Equal("PerformanceBoost_SelectionChanged", (string?)boost.Attribute("SelectionChanged"));
-        Assert.Contains("调整后自动应用", text, StringComparison.Ordinal);
+        Assert.Contains("PerformanceApplyHintText", text, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1417,7 +1446,15 @@ public sealed class HomeVisualMarkupTests
         var warning = FindNamedElement(document, "ProcessorFrequencyDelayWarning");
 
         Assert.Equal("1000", (string?)slider.Attribute("Minimum"));
-        Assert.Equal("6000", (string?)slider.Attribute("Maximum"));
+        // 6000 is the last real cap; the notch after it is "不限", while one cap covers every core.
+        Assert.Equal("{Binding ProcessorFrequencySliderMaximum}", (string?)slider.Attribute("Maximum"));
+        Assert.Equal(6000, MainWindowViewModel.MaximumFrequencyCapMhz);
+        Assert.Equal(6100, MainWindowViewModel.UnlimitedFrequencyPosition);
+        // Maximum comes before Value, so loading a "不限" profile never clamps it to 6000.
+        var attributes = slider.Attributes().Select(attribute => attribute.Name.LocalName).ToList();
+        Assert.True(attributes.IndexOf("Maximum") < attributes.IndexOf("Value"));
+        Assert.Equal("{Binding ProcessorFrequencyLimitEditorText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}",
+            (string?)FindNamedElement(document, "ProcessorFrequencyLimitEditor").Attribute("Text"));
         // The delay note has its own line, away from the switch.
         var lines = warning.Elements().Where(element => element.Name.LocalName == "Run")
             .Select(element => (string?)element.Attribute("Text") ?? "").ToArray();
@@ -1426,7 +1463,7 @@ public sealed class HomeVisualMarkupTests
         Assert.Contains("5–10 秒", lines[1], StringComparison.Ordinal);
         Assert.Contains(warning.Elements(), element => element.Name.LocalName == "LineBreak");
         Assert.Equal("#D9363E", (string?)warning.Attribute("Foreground"));
-        Assert.True(double.Parse((string?)warning.Attribute("FontSize") ?? "99") < 9);
+        Assert.Equal("{StaticResource TypeCaption}", (string?)warning.Attribute("FontSize"));
     }
 
     [Fact]
@@ -1452,7 +1489,7 @@ public sealed class HomeVisualMarkupTests
     }
 
     [Fact]
-    public void SettingsDrawer_OffersSelectionStopAndRestoreForPossibleConflictServices()
+    public void SettingsDrawer_OffersSelectionStopAndRestoreForIntelPlatformServices()
     {
         var document = LoadMainWindowXaml();
         var panel = FindNamedElement(document, "ConflictServicesPanel");
@@ -1468,7 +1505,7 @@ public sealed class HomeVisualMarkupTests
         Assert.Equal("StopSelectedConflictServices_Click", (string?)stopButton.Attribute("Click"));
         Assert.Equal("{Binding CanRestoreSelectedConflictServices}", (string?)restoreButton.Attribute("IsEnabled"));
         Assert.Equal("RestoreSelectedConflictServices_Click", (string?)restoreButton.Attribute("Click"));
-        Assert.Contains("可能冲突的服务", document.ToString(), StringComparison.Ordinal);
+        Assert.Contains("官方控制台与 Intel 平台服务", panel.ToString(), StringComparison.Ordinal);
         Assert.Contains("不会修改开机启动类型", document.ToString(), StringComparison.Ordinal);
     }
 
@@ -1578,11 +1615,11 @@ public sealed class HomeVisualMarkupTests
         Assert.Contains(comboStyle.Elements(), setter =>
             setter.Name.LocalName == "Setter" &&
             (string?)setter.Attribute("Property") == "FontSize" &&
-            (string?)setter.Attribute("Value") == "10");
+            (string?)setter.Attribute("Value") == "{StaticResource TypeBody}");
         Assert.Contains(itemStyle.Elements(), setter =>
             setter.Name.LocalName == "Setter" &&
             (string?)setter.Attribute("Property") == "FontSize" &&
-            (string?)setter.Attribute("Value") == "10");
+            (string?)setter.Attribute("Value") == "{StaticResource TypeBody}");
 
         foreach (var name in new[]
                  {
@@ -1592,7 +1629,7 @@ public sealed class HomeVisualMarkupTests
                  })
         {
             var localFontSize = (string?)FindNamedElement(document, name).Attribute("FontSize");
-            Assert.True(localFontSize is null or "10", $"{name} overrides the shared readable font size with {localFontSize}.");
+            Assert.True(localFontSize is null or "{StaticResource TypeBody}", $"{name} overrides the shared readable font size with {localFontSize}.");
         }
     }
 
@@ -1617,7 +1654,7 @@ public sealed class HomeVisualMarkupTests
         var document = LoadMainWindowXaml();
 
         Assert.Equal("{Binding UiCopy.HomeTitle}",
-            (string?)FindNamedElement(document, "HomeTitle").Attribute("Text"));
+            (string?)FindNamedElement(document, "ProfileModeGroup").Attribute("AutomationProperties.Name"));
         Assert.Equal("{Binding OfficeModeTitle}",
             (string?)FindNamedElement(document, "OfficeProfileRadio").Attribute("Content"));
         Assert.Equal("{Binding UiCopy.GpuOutputTitle}",
@@ -1711,13 +1748,13 @@ public sealed class HomeVisualMarkupTests
         var countdown = FindNamedElement(other, "ShutdownCountdownText");
         var pump = FindNamedElement(document, "LiquidCoolingPumpValueText");
 
-        Assert.Equal("9", (string?)schedule.Attribute("FontSize"));
-        Assert.Equal("9", (string?)cancel.Attribute("FontSize"));
+        Assert.Equal("{StaticResource TypeCaption}", (string?)schedule.Attribute("FontSize"));
+        Assert.Equal("{StaticResource TypeCaption}", (string?)cancel.Attribute("FontSize"));
         Assert.Contains(countdown.Descendants(), setter =>
             setter.Name.LocalName == "Setter" &&
             (string?)setter.Attribute("Property") == "FontSize" &&
             (string?)setter.Attribute("Value") == "16");
-        Assert.True(double.Parse((string?)pump.Attribute("FontSize") ?? "99") <= 15);
+        Assert.Equal("{StaticResource TypeTitle}", (string?)pump.Attribute("FontSize"));
     }
 
     [Fact]
@@ -1767,6 +1804,109 @@ public sealed class HomeVisualMarkupTests
         Assert.Contains("Color]::Transparent", script, StringComparison.Ordinal);
         Assert.Contains("AddArc", script, StringComparison.Ordinal);
         Assert.Contains("FillPath", script, StringComparison.Ordinal);
+    }
+
+    // 2026-12-07: the home page drew fourteen sizes from 8.2 to 20.5, six of them between 9.3 and 10.8, all in the
+    // Display face that is meant for titles. It now uses six named sizes and the Text face. Only the brand and its
+    // logo keep Display. Three keep sizes of their own: the logo, the radar's "?" glyph, and the mode cards'
+    // descriptions, whose English "Your own" needs the old 8.2 to stay clear of the five slot buttons. The drawers
+    // added a seventh size, TypePage, for their titles only.
+    [Fact]
+    public void HomeText_UsesOnlyTheSixTypeLevels()
+    {
+        var document = LoadMainWindowXaml();
+        var levels = document.Descendants()
+            .Where(element => element.Name.LocalName == "Double" &&
+                              ((string?)element.Attribute(Xaml + "Key"))?.StartsWith("Type", StringComparison.Ordinal) == true)
+            .ToDictionary(element => (string)element.Attribute(Xaml + "Key")!, element => element.Value);
+        Assert.Equal(
+            new Dictionary<string, string>
+            {
+                ["TypeMini"] = "9", ["TypeCaption"] = "10", ["TypeBody"] = "11",
+                ["TypeValue"] = "12", ["TypeTitle"] = "14", ["TypeBrand"] = "18", ["TypePage"] = "22"
+            },
+            levels);
+
+        const string display = "Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI";
+        Assert.Equal("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI", (string?)document.Root!.Attribute("FontFamily"));
+        Assert.Equal(display, (string?)FindNamedElement(document, "HomeBrandTitle").Attribute("FontFamily"));
+        Assert.Equal(display, (string?)FindNamedElement(document, "HomeBrandLogo").Attribute("FontFamily"));
+
+        var level = new Regex(@"^\{StaticResource Type(Mini|Caption|Body|Value|Title|Brand)\}$", RegexOptions.CultureInvariant);
+        var home = FindNamedElement(document, "HomeBrandTitle").Ancestors()
+            .First(element => element.Name.LocalName == "Grid" && (string?)element.Attribute("Margin") == "18,14,18,12");
+        var sized = home.Descendants().Where(element => element.Attribute("FontSize") is not null).ToArray();
+        Assert.True(sized.Length >= 40, $"Only {sized.Length} home elements set a size; the home markup moved.");
+        foreach (var element in sized)
+        {
+            var name = (string?)element.Attribute(Xaml + "Name") ?? (string?)element.Attribute("Text") ?? element.Name.LocalName;
+            if (name is "HomeBrandLogo" or "?") continue;
+            var size = (string?)element.Attribute("FontSize") ?? "";
+            Assert.True(level.IsMatch(size), $"{name} uses {size} instead of a home type level.");
+        }
+
+        foreach (var key in new[] { "ProfileRadioStyle", "StrategyRadioStyle", "CustomPlanRadioStyle", "QuickActionTitleStyle", "QuickActionSubtitleStyle" })
+        {
+            var style = document.Descendants().Single(element => (string?)element.Attribute(Xaml + "Key") == key);
+            var size = (string?)style.Elements().Single(setter =>
+                setter.Name.LocalName == "Setter" && (string?)setter.Attribute("Property") == "FontSize").Attribute("Value") ?? "";
+            Assert.True(level.IsMatch(size), $"{key} uses {size} instead of a home type level.");
+        }
+        Assert.Equal("8.2", (string?)FindNamedElement(document, "ProfileDescription").Attribute("FontSize"));
+    }
+
+    // 2026-12-07, drawer type: the drawers drew about thirty sizes from 8.1 to 25.5, and their semibold row titles
+    // turned bold in Chinese (Microsoft YaHei has no semibold) while the English words in them stayed semibold, as in
+    // "随 Windows 启动". They now use the home sizes plus TypePage for their titles, and row titles take the regular
+    // RowTitleWeight, as in Windows Settings. Kept as they were: glyphs, the key-tile marks, the colour banner, the
+    // refresh-rate figure and the Consolas countdown.
+    [Fact]
+    public void DrawerText_UsesTheTypeLevels()
+    {
+        var document = LoadMainWindowXaml();
+        var weight = document.Descendants().Single(element =>
+            element.Name.LocalName == "FontWeight" && (string?)element.Attribute(Xaml + "Key") == "RowTitleWeight");
+        Assert.Equal("Normal", weight.Value);
+        var title = FindNamedElement(document, "DrawerTitleText");
+        Assert.Equal("{StaticResource TypePage}", (string?)title.Attribute("FontSize"));
+        Assert.Equal("Segoe UI Variable Display, Microsoft YaHei UI, Segoe UI", (string?)title.Attribute("FontFamily"));
+
+        var level = new Regex(@"^\{StaticResource Type(Mini|Caption|Body|Value|Title|Page)\}$", RegexOptions.CultureInvariant);
+        var kept = new HashSet<string>(StringComparer.Ordinal) { "?", "◉", "▦", "⚙", "›", "Wi", "BT", "TP", "CAM", "OSD", "Fn", "Co", "COLOR" };
+        var drawer = FindNamedElement(document, "DrawerPanel");
+        var sized = drawer.Descendants().Where(element => element.Attribute("FontSize") is not null).ToArray();
+        Assert.True(sized.Length >= 250, $"Only {sized.Length} drawer elements set a size; the drawer markup moved.");
+        foreach (var element in sized)
+        {
+            var text = (string?)element.Attribute("Text") ?? "";
+            if (kept.Contains(text) || text.Contains("CurrentDisplayRefreshRateText", StringComparison.Ordinal)) continue;
+            var name = (string?)element.Attribute(Xaml + "Name") ?? (text.Length > 0 ? text : element.Name.LocalName);
+            var size = (string?)element.Attribute("FontSize") ?? "";
+            Assert.True(level.IsMatch(size), $"{name} uses {size} instead of a type level.");
+        }
+        var setters = drawer.Descendants().Where(element =>
+            element.Name.LocalName == "Setter" && (string?)element.Attribute("Property") == "FontSize").ToArray();
+        Assert.Equal(["16", "{StaticResource TypeTitle}"], setters.Select(setter => (string?)setter.Attribute("Value") ?? "").ToArray());
+
+        foreach (var key in new[]
+                 {
+                     "ModernComboBoxStyle", "LiquidCoolingDeviceComboItemStyle", "StatusPillButtonStyle", "FanChannelRadioStyle",
+                     "LiquidCoolingStrategyRadioStyle", "DisplayTabRadioStyle", "DisplayColorPresetRadioStyle"
+                 })
+        {
+            var style = document.Descendants().Single(element => (string?)element.Attribute(Xaml + "Key") == key);
+            var size = (string?)style.Elements().Single(setter =>
+                setter.Name.LocalName == "Setter" && (string?)setter.Attribute("Property") == "FontSize").Attribute("Value") ?? "";
+            Assert.True(level.IsMatch(size), $"{key} uses {size} instead of a type level.");
+        }
+
+        // Row titles that mix Chinese and English words are regular, so both scripts have one weight.
+        foreach (var text in new[] { "{Binding UiCopy.StartWithWindowsTitle}", "Windows 处理器 Boost 策略", "关机下使用 USB 供电", "Mini LED 局部调光" })
+        {
+            var row = drawer.Descendants().Single(element => (string?)element.Attribute("Text") == text);
+            Assert.Equal("{StaticResource TypeValue}", (string?)row.Attribute("FontSize"));
+            Assert.Equal("{StaticResource RowTitleWeight}", (string?)row.Attribute("FontWeight"));
+        }
     }
 
     private static XDocument LoadMainWindowXaml()

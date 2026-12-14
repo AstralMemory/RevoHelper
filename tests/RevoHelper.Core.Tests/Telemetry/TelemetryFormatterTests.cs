@@ -72,5 +72,25 @@ public sealed class TelemetryFormatterTests
         Assert.Equal("休眠", display.Temperature);
         Assert.Equal("0 W", display.Power);
         Assert.Equal("休眠", display.Frequency);
+        Assert.Equal("", display.Voltage);
+    }
+
+    // The voltage is a second line under the power; with no reading there is no line at all.
+    [Fact]
+    public void Format_TheVoltageHasTwoDecimalsAndIsEmptyWithoutAReading()
+    {
+        var gpu = new DeviceTelemetry(DeviceKind.DiscreteGpu, "GeForce RTX 5090 Laptop GPU", 28, 33, 33, 1177.4)
+        {
+            VoltageV = 0.8849
+        };
+
+        var display = TelemetryFormatter.Format(gpu);
+        Assert.Equal(("1177 MHz", "0.88 V"), (display.Frequency, display.Voltage));
+        Assert.Equal("", TelemetryFormatter.Format(gpu with { VoltageV = null }).Voltage);
+        Assert.Equal("", TelemetryFormatter.Format(gpu with { VoltageV = 0 }).Voltage);
+
+        // A sleeping GPU shows none: its sensors still hold the number from before it slept.
+        var asleep = TelemetryFormatter.Format(gpu with { FrequencyMhz = null, Asleep = true });
+        Assert.Equal(("休眠", ""), (asleep.Frequency, asleep.Voltage));
     }
 }

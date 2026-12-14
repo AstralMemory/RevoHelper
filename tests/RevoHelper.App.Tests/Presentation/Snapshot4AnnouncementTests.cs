@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -46,13 +47,26 @@ public sealed class Snapshot4AnnouncementTests
     }
 
     [Theory]
+    [InlineData("1.1.0-beta.12+20261206", "2026-12-06")]
+    [InlineData("1.0.9+20261127.9f3c2a1", "2026-11-27")]
+    [InlineData("1.1.0-beta.12", "—")]
+    [InlineData("1.1.0+abc", "—")]
+    [InlineData("1.1.0+20261306", "—")]
+    [InlineData(null, "—")]
+    public void UpdateDate_ComesFromTheBuildMetadata(string? informationalVersion, string expected) =>
+        Assert.Equal(expected, AnnouncementCopy.ReadUpdateDate(informationalVersion));
+
+    [Theory]
     [InlineData("zh-CN")]
     [InlineData("en-US")]
     public void BundledCopy_UsesReleaseVersionWithoutClaimingPublicationAndIncludesDisclosure(string language)
     {
         var copy = AnnouncementCopy.For(language, "V1.0.2");
         Assert.Equal("V1.0.2", copy.Version);
-        Assert.Equal("2026-11-24", copy.UpdatedDate);
+        // The date the version bump writes into the build metadata, never a date kept by hand.
+        var metadata = typeof(AnnouncementCopy).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[1];
+        Assert.Equal($"{metadata[..4]}-{metadata[4..6]}-{metadata[6..8]}", copy.UpdatedDate);
         Assert.Contains("MIT", copy.Release);
         Assert.Contains("GitHub Releases", copy.Release);
         Assert.DoesNotContain(language == "en-US" ? "has been publicly released" : "已正式发布", copy.Release);

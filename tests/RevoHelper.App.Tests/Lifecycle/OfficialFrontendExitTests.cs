@@ -148,22 +148,16 @@ public sealed class OfficialFrontendExitTests
         var tray = new OfficialFrontendProcess(2, "SystrayComponent");
         var slept = false;
         var frontends = new FakeFrontends { Running = _ => slept ? [window, tray] : [] };
-        OfficialFrontendStartupWatch? watch = null;
-        OfficialFrontendExit? exit = null;
-        exit = new OfficialFrontendExit(frontends, (interval, _) =>
+        var exit = new OfficialFrontendExit(frontends, (interval, _) =>
         {
-            if (slept) clock.Advance(interval);
-            else
-            {
-                clock.Advance(TimeSpan.FromHours(1));
-                slept = true;
-                Assert.True(exit!.ExtendTray(watch!));
-            }
+            clock.Advance(interval);
             return Task.CompletedTask;
         }, timeProvider: clock);
-
-        watch = exit.StartStartupWatch();
-        await exit.WatchAsync(_ => { }, CancellationToken.None, watch);
+        var watch = exit.StartStartupWatch();
+        clock.Advance(TimeSpan.FromHours(1));
+        slept = true;
+        Assert.False(exit.ExtendTray(watch));
+        await exit.WatchAsync(_ => { }, CancellationToken.None, exit.CreateWatch(trayOnly: true));
 
         Assert.Equal(new[] { tray }, frontends.Closed.Distinct());
     }
@@ -199,6 +193,90 @@ public sealed class OfficialFrontendExitTests
 
         Assert.Equal(2 * OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
         Assert.True(result.GaveUp);
+    }
+
+    // A service session that keeps reconnecting keeps the tray watched, but cannot keep renewing its closes: the
+    // tray is given up on after a few. A return to the desktop then gives it a few more, and no more than that.
+    [Fact]
+    public async Task ReconnectsOfTheSameService_ExtendTheWatchButNotTheCloseBudget()
+    {
+        var clock = new ManualClock();
+        var frontends = new FakeFrontends { Running = round => [new(100 + round, "SystrayComponent")] };
+        OfficialFrontendStartupWatch? watch = null;
+        OfficialFrontendExit? exit = null;
+        var waits = 0;
+        exit = new OfficialFrontendExit(frontends, (interval, _) =>
+        {
+            clock.Advance(interval);
+            waits++;
+            // A reconnect every 20 seconds for three minutes, then one more together with a desktop return. The
+            // reconnect just before it does not stand in for the return.
+            if (waits <= 18 && waits % 2 == 0) Assert.True(exit!.ExtendTray(watch!, renewBudget: false));
+            if (waits == 18) Assert.True(exit!.ExtendTray(watch!));
+            return Task.CompletedTask;
+        }, timeProvider: clock);
+        watch = exit.CreateWatch(trayOnly: true);
+
+        var result = await exit.WatchAsync(_ => { }, CancellationToken.None, watch);
+
+        Assert.Equal(2 * OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
+        Assert.True(result.GaveUp);
+    }
+
+    // A watch that continues an ended one, for a reconnect of the same service, keeps the closes the tray used
+    // there. A watch of its own starts with a fresh budget.
+    [Fact]
+    public async Task AWatchThatContinuesAnEndedOne_KeepsTheTraysCloseBudget()
+    {
+        var frontends = new FakeFrontends { Running = round => [new(100 + round, "SystrayComponent")] };
+        var exit = new OfficialFrontendExit(frontends, NoDelay);
+        var first = exit.CreateWatch(trayOnly: true);
+        Assert.True((await exit.WatchAsync(_ => { }, CancellationToken.None, first)).GaveUp);
+        Assert.Equal(OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
+
+        var continued = exit.CreateWatch(trayOnly: true, first);
+        Assert.True((await exit.WatchAsync(_ => { }, CancellationToken.None, continued)).GaveUp);
+        Assert.Equal(OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
+
+        await exit.WatchAsync(_ => { }, CancellationToken.None, exit.CreateWatch(trayOnly: true));
+        Assert.Equal(2 * OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
+    }
+
+    // The third close is still under way when the same service reconnects: a watch that continues this one starts
+    // and this one is stopped. That close still counts once it ends, so the new watch closes nothing more.
+    [Fact]
+    public async Task AWatchThatContinuesOneWhoseLastCloseIsUnderWay_KeepsTheTraysCloseBudget()
+    {
+        using var thirdStarted = new ManualResetEventSlim();
+        using var releaseThird = new ManualResetEventSlim();
+        var closes = 0;
+        var frontends = new FakeFrontends
+        {
+            Running = round => [new(100 + round, "SystrayComponent")],
+            CloseResult = _ =>
+            {
+                if (Interlocked.Increment(ref closes) == OfficialFrontendExit.MaximumClosesPerName)
+                {
+                    thirdStarted.Set();
+                    Assert.True(releaseThird.Wait(TimeSpan.FromSeconds(10)));
+                }
+                return OfficialFrontendCloseOutcome.Closed;
+            }
+        };
+        var exit = new OfficialFrontendExit(frontends, NoDelay);
+        var first = exit.CreateWatch(trayOnly: true);
+        using var stop = new CancellationTokenSource();
+        var running = exit.WatchAsync(_ => { }, stop.Token, first);
+        Assert.True(thirdStarted.Wait(TimeSpan.FromSeconds(10)));
+
+        var continued = exit.CreateWatch(trayOnly: true, first);
+        stop.Cancel();
+        var next = exit.WatchAsync(_ => { }, CancellationToken.None, continued);
+        releaseThird.Set();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
+        Assert.True((await next).GaveUp);
+        Assert.Equal(OfficialFrontendExit.MaximumClosesPerName, frontends.Closed.Count);
     }
 
     [Fact]
