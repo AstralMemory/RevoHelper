@@ -19,7 +19,7 @@
 
 - **主页一览**：一键切换办公、平衡、狂暴和自定义模式（最多 5 个自定义方案），托盘菜单里也能切换。主页同时显示 CPU、独显和核显的使用率、温度、功耗、电压和频率（处理器有大小核时分别显示 P 核和 E 核），以及内存占用和电池电量，用电池时还会显示放电功率。在官方控制台或官方托盘里切换档位后，RevoHelper 会跟着同步。
 - **性能调度与功耗调整**：在机型允许的范围内，基于官方性能预设调整 CPU 功耗上限、限制 CPU 频率（每个档位分别保存，处理器有大小核时可分别限制 P 核与 E 核），以及修改 CPU 睿频（Boost）策略。“更多方案”里的动态节能（默认关闭）会在最近 10 分钟里至少 90% 的时间处于空闲时，临时把频率限制到 3 GHz，忙起来或切换档位即恢复，不改动原来的设置。
-- **空闲时切到办公模式**：在“更多方案”里打开（默认关闭）。键盘和鼠标 5 分钟没有动，CPU 和显卡也基本空闲时，自动切到办公模式；电脑正忙或前台程序全屏时不会切换，回来后也不会自动切回原来的档位。
+- **空闲时切到办公模式**：在“更多方案”里打开（默认关闭）。键盘和鼠标 5 分钟没有动，CPU 和显卡也基本空闲时，自动切到办公模式，降低待机功耗；电脑正忙或前台程序全屏时不会切换，回来后也不会自动切回原来的档位。
 - **AMD 处理器电压曲线优化（Beta）**：部分搭载 AMD 锐龙 HX 处理器的机型（蛟龙 16 Pro 系列、苍龙 16 Pro、苍龙 18 Pro 和苍龙 16 Ultra，具体处理器见 V1.1.0 更新日志）可以在“性能调整”里给所有核心统一设置曲线偏移。需要电脑上已经装好 PawnIO 驱动；只在点“应用”时发送，不会自动应用，退出 RevoHelper 也不会还原，重启电脑后回到 BIOS 的设置。目前还没有在 AMD 笔记本上实测，调校可能引起死机或重启，请先保存工作。
 - **风扇调整**：自定义模式下可以拖动曲线分别调整 CPU 和 GPU 风扇，也能设置转速变化的延迟，或一键恢复原厂曲线。“其它”页的强冷可以临时把风扇拉到最高转速，关闭后恢复原档位。
 - **性能监控小窗**：通过可置顶的外置小窗显示 FPS 和 1% Low、CPU / GPU 的温度、使用率、功耗和频率，以及内存占用，显示哪些可以自己勾选；不向游戏或程序注入代码，也不限于在游戏中使用。可选横排、双行或竖排，也可以只在全屏时显示。FPS 可以自动跟随当前使用的程序，也可以手动指定；字号、背景不透明度和位置都可以调整。
@@ -32,7 +32,7 @@
 - **退出官方控制台**：在“设置 → 常规”一键退出官方控制中心的窗口和托盘，也可以打开“长期退出”，每次启动时自动退出；睡眠唤醒、解锁或屏幕重新点亮后官方托盘再次出现时，也会自动退出。只退出界面，后台服务保留，整机模式、风扇、灯光照常可用；不推荐卸载官方控制中心，这些功能需要它的后台服务。
 - **电源与其他工具**：“电源”页集中了关机时 USB 供电、来电自动开机、深度睡眠和官方电池模式（长效／均衡／工作站）等设置；“其它”页可以定时关机，使用 Windows 原生的关机提醒。具体选项取决于机型。
 - **界面与启动**：支持简体中文和英文界面、浅色和深色外观，可以调整窗口缩放、让窗口置顶；可随 Windows 启动并驻留托盘，打开新版本时开机自启会自动改到新版本。
-- **更低的性能开销**：本机观察中，启动时内存占用峰值约 200 MB，转入后台数小时后约为 90 MB；实际占用随运行状态而变化。
+- **更低的性能开销**：V1.1.1 的内存占用约为 V1.1.0 的一半。开发者本机实测，刚启动时约 100 MB（V1.1.0 约 200 MB），后台空闲时可以降到约 50 MB（V1.1.0 约 100 MB）。以上是任务管理器里的读数，包含限充的辅助进程；打开性能监控小窗时会高一些，实际占用随运行状态而变化。
 
 ## 使用前请留意
 
@@ -68,7 +68,7 @@
 
 本项目采用 **Vibe Coding** 开发方式：仅代码主要由Agent（ChatGPT/Claude）辅助编写，开发者则完全负责产品逻辑、方案与改动审批、UI 设计、实际测试和迭代维护。
 
-程序承诺永久免费使用。V1.1.1 应用源码已在本仓库公开，自有代码采用 [MIT 许可证](./LICENSE)，第三方组件遵循各自许可证，详见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
+程序承诺永久免费使用。V1.1.1 应用源码已在本仓库公开，从这一版起，发布的文件由 GitHub Actions 用这份源码自动编译、打包，并附带来源证明。自有代码采用 [MIT 许可证](./LICENSE)，第三方组件遵循各自许可证，详见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
 
 开发者可直接浏览 [应用源码](./src)，构建、测试与目录说明见 [BUILDING.md](./BUILDING.md)。
 
@@ -113,7 +113,7 @@ The following images preview the application interface (The UI text in the image
 
 - **Home overview:** Switch between Office, Balanced, Turbo and Custom modes with one click (up to five custom plans), also from the tray menu. The home screen shows usage, temperature, power, voltage and clock speed for the CPU, discrete GPU and integrated GPU (P-cores and E-cores separately on processors that have both), along with memory usage and battery charge; on battery it also shows the discharge rate. When you switch modes in the official control panel or its tray, RevoHelper follows.
 - **Performance scheduling and power adjustments:** Within the limits supported by the laptop, adjust CPU power limits, limit CPU frequency (saved per mode, and separately for P-cores and E-cores on processors that have both) and change processor Boost policies based on the official performance presets. Dynamic power saving under More (off by default) temporarily limits the clock to 3 GHz when the laptop has been idle for at least 90% of the last 10 minutes, and lifts the limit under load or when you switch modes, without changing your settings.
-- **Switch to Office when idle:** Turn it on under More (off by default). When the keyboard and mouse have been untouched for 5 minutes and the CPU and GPU are mostly idle, RevoHelper switches to Office mode. It does not switch while the laptop is busy or a program fills the screen, and it does not switch back when you return.
+- **Switch to Office when idle:** Turn it on under More (off by default). When the keyboard and mouse have been untouched for 5 minutes and the CPU and GPU are mostly idle, RevoHelper switches to Office mode to save power. It does not switch while the laptop is busy or a program fills the screen, and it does not switch back when you return.
 - **AMD Curve Optimizer (Beta):** On some models with AMD Ryzen HX processors (the Jiaolong 16 Pro series, Canglong 16 Pro, Canglong 18 Pro and Canglong 16 Ultra; see the V1.1.0 changelog for the exact processors), one curve offset for all cores can be set under Performance. The PawnIO driver must already be installed. The offset is sent only when you click Apply and is never applied automatically; exiting RevoHelper does not undo it, and restarting the laptop returns to the BIOS setting. It has not yet been tested on an AMD laptop, and tuning can cause freezes or restarts, so save your work first.
 - **Fan control:** In Custom mode, drag the curves to adjust the CPU and GPU fans separately, set a delay for speed changes, or restore the factory curve. Full-speed fans under Other temporarily runs the fans at maximum and returns to the current profile when turned off.
 - **Performance monitor window:** Display FPS and 1% low, CPU / GPU temperatures, utilization, power and clock speeds, and memory usage in an external window that can stay on top; you choose which readings appear. It does not inject code into games or applications and is not limited to use in games. Lay it out as one row, two rows or a column, or show it only in full screen. FPS can follow the program in use or a program you choose, and the font size, background opacity and position are adjustable.
@@ -126,7 +126,7 @@ The following images preview the application interface (The UI text in the image
 - **Exiting the official control panel:** Under Settings → General, “Exit official console” closes the official Control Center's window and tray icon with one click; turn on “Always exit” to close them every time RevoHelper starts, and to close the tray icon again when it reappears after waking from sleep, unlocking or the screen turning back on. Only the interface is closed: its background services keep running, so modes, fans and lighting still work. Uninstalling the official Control Center is not recommended, since these features rely on its background services.
 - **Power and other tools:** The Power page gathers USB charging while off, power-on with AC, deep sleep and the official battery modes (Battery life / Balanced / Workstation); Other offers scheduled shutdown with the standard Windows shutdown notice. Options depend on the laptop.
 - **Interface and startup:** Chinese and English interfaces, light and dark appearances, adjustable window scale and always-on-top. RevoHelper can start with Windows and stay in the tray; when you open a newer version, startup moves to it automatically.
-- **Lower overhead:** On the developer's system, memory usage peaks at about 200 MB during startup and is around 90 MB after several hours in the background. Actual usage varies with operating conditions.
+- **Lower overhead:** V1.1.1 uses about half the memory of V1.1.0. On the developer's laptop it takes about 100 MB right after launch (V1.1.0: about 200 MB) and can drop to about 50 MB while idle in the background (V1.1.0: about 100 MB). These are Task Manager readings and include the charge limit's helper process. The performance monitor window adds to them, and actual usage varies with operating conditions.
 
 ### Before you use RevoHelper
 
@@ -162,7 +162,7 @@ Developed and maintained by [Astral Memory](https://github.com/AstralMemory).
 
 The project uses a **Vibe Coding** development workflow: code is primarily written with assistance from agents (ChatGPT/Claude), while the developer takes full responsibility for product logic, proposals and change approval, UI design, hands-on testing and ongoing maintenance.
 
-The program is committed to remaining free permanently. The V1.1.1 application source code is available in this repository. The project's own code uses the [MIT License](./LICENSE); third-party components retain their respective licenses. See the [third-party notices](./THIRD_PARTY_NOTICES.md).
+The program is committed to remaining free permanently. The V1.1.1 application source code is available in this repository, and starting with this version GitHub Actions builds and packages the released files from it, with a signed statement of their origin. The project's own code uses the [MIT License](./LICENSE); third-party components retain their respective licenses. See the [third-party notices](./THIRD_PARTY_NOTICES.md).
 
 Developers can browse the [application source](./src). See [BUILDING.md](./BUILDING.md) for build and test instructions and a guide to the directory structure.
 
