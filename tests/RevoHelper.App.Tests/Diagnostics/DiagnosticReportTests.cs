@@ -101,9 +101,9 @@ public sealed class DiagnosticReportTests : IDisposable
         {
             Devices = [Cpu(), new DeviceStatus(DeviceKind.IntegratedGpu, "核显", "AMD Radeon 780M", "", "3%", "N/A", "N/A", "N/A")]
         };
-        var facts = Facts() with { Gpus = [], GpuFailure = "未找到 nvidia-smi（没有 NVIDIA 独显驱动）" };
+        var facts = Facts() with { Gpus = [], GpuFailure = "无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）" };
 
-        Assert.Contains("显卡：核显 AMD Radeon 780M（未找到 nvidia-smi（没有 NVIDIA 独显驱动））",
+        Assert.Contains("显卡：核显 AMD Radeon 780M（无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动））",
             DiagnosticReportFormatter.Brief(app, facts, At, NoNames));
     }
 
@@ -288,7 +288,7 @@ public sealed class DiagnosticReportTests : IDisposable
 
     [Theory]
     [InlineData("nvidia-smi 退出码 9：NVIDIA-SMI has failed at C:\\Users\\x", "nvidia-smi 退出码 9")]
-    [InlineData("未找到 nvidia-smi（没有 NVIDIA 独显驱动）", "未找到 nvidia-smi（没有 NVIDIA 独显驱动）")]
+    [InlineData("无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）", "无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）")]
     [InlineData("nvidia-smi 超时", "nvidia-smi 超时")]
     [InlineData("anything else at all", "nvidia-smi 读取失败")]
     public void GpuFailure_IsOneOfAFewFixedReasons(string failure, string expected) =>

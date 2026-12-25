@@ -87,38 +87,26 @@ public sealed class FanCurveChartMathTests
         Assert.Equal(expected, FanCurveChartMath.NearestPointIndex(points, new Point(pointerX, 0)));
     }
 
-    [Theory]
-    [InlineData(0, 85, 0, 20, 40, 60, 80, 100)]
-    [InlineData(48, 96, 50, 60, 70, 80, 90, 100)]
-    public void CreateTemperatureTicks_RoundsToReadableTenDegreeScale(
-        double minimum,
-        double maximum,
-        double first,
-        double second,
-        double third,
-        double fourth,
-        double fifth,
-        double last)
+    [Fact]
+    public void TemperatureTicks_SpanThirtyToAHundredWhateverTheCurve()
     {
-        Assert.Equal(
-            new[] { first, second, third, fourth, fifth, last },
-            FanCurveChartMath.CreateTemperatureTicks(minimum, maximum, divisions: 5));
+        double[] expected = [30, 40, 50, 60, 70, 80, 90, 100];
+        Assert.Equal(expected, FanCurveChartMath.TemperatureTicks([42, 47, 52, 57, 62, 67, 72, 77, 82, 87, 92]));
+        Assert.Equal(expected, FanCurveChartMath.TemperatureTicks([48, 85]));
+        Assert.Equal(expected, FanCurveChartMath.TemperatureTicks([30, 100]));
     }
 
     [Fact]
-    public void CreateTemperatureTicks_FromEmptySourceReturnsNoTicks()
+    public void TemperatureTicks_ReachFurtherOnlyForAPointBeyondThem()
     {
-        Assert.Empty(FanCurveChartMath.CreateTemperatureTicks(Array.Empty<double>(), divisions: 5));
+        Assert.Equal(new[] { 30d, 40d, 50d, 60d, 70d, 80d, 90d, 100d, 110d }, FanCurveChartMath.TemperatureTicks([45, 104]));
+        // A longer axis uses wider steps, so its labels keep their distance; every point stays inside it.
+        var wide = FanCurveChartMath.TemperatureTicks([0, 48, 95]);
+        Assert.Equal(0, wide[0]);
+        Assert.True(wide[^1] >= 95);
+        Assert.All(wide.Zip(wide.Skip(1)), pair => Assert.Equal(20, pair.Second - pair.First));
     }
 
     [Fact]
-    public void CreateTemperatureTicks_WithLaptopDisplayFloorStartsAtFortyDegrees()
-    {
-        var ticks = FanCurveChartMath.CreateTemperatureTicks(
-            new[] { 0d, 48d, 52d, 56d, 60d, 64d, 68d, 72d, 76d, 80d, 85d },
-            divisions: 5,
-            minimumVisibleTemperature: 40);
-
-        Assert.Equal(new[] { 40d, 50d, 60d, 70d, 80d, 90d }, ticks);
-    }
+    public void TemperatureTicks_FromNoPointsAreEmpty() => Assert.Empty(FanCurveChartMath.TemperatureTicks([]));
 }

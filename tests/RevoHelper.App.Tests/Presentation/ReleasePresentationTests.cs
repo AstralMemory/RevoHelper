@@ -11,8 +11,10 @@ public sealed class ReleasePresentationTests
     {
         var details = Named(LoadWindow(), "PerformanceReadbackDetails");
         Assert.Equal("Expander", details.Name.LocalName);
-        Assert.Equal("False", (string?)details.Attribute("IsExpanded"));
-        Assert.Equal("状态详情", (string?)details.Attribute("Header"));
+        // Closed until opened: the page expander's style starts closed and nothing here opens it.
+        Assert.Null(details.Attribute("IsExpanded"));
+        Assert.Equal("{StaticResource PageExpanderStyle}", (string?)details.Attribute("Style"));
+        Assert.Equal("读取详情", (string?)details.Elements().Single(e => e.Name.LocalName == "Expander.Header").Elements().Single().Attribute("Text"));
         Assert.Single(details.Descendants(), e => (string?)e.Attribute("Text") == "{Binding PerformanceReadbackText}");
         Assert.DoesNotContain(details.Descendants(), e => e.Name.LocalName is "Button" or "Slider" or "ComboBox" or "CheckBox");
     }
@@ -24,59 +26,49 @@ public sealed class ReleasePresentationTests
         Assert.Equal("Border", notice.Name.LocalName);
         Assert.Null(notice.Attribute("Visibility"));
         var style = notice.Elements().Single(e => e.Name.LocalName == "Border.Style").Elements().Single();
-        Assert.Contains(style.Elements(), e => (string?)e.Attribute("Property") == "Visibility" && (string?)e.Attribute("Value") == "Visible");
-        var valid = style.Descendants().Single(e => e.Name.LocalName == "DataTrigger");
-        Assert.Equal("{Binding IsPerformanceDraftValid}", (string?)valid.Attribute("Binding"));
+        // Shown unless the draft is valid, or there is nothing to edit.
+        Assert.DoesNotContain(style.Elements(), e => (string?)e.Attribute("Property") == "Visibility");
+        Assert.Contains(style.Descendants(), e => e.Name.LocalName == "DataTrigger" && (string?)e.Attribute("Binding") == "{Binding CanEditPowerLimits}" && (string?)e.Attribute("Value") == "False");
+        var valid = style.Descendants().Single(e => e.Name.LocalName == "DataTrigger" && (string?)e.Attribute("Binding") == "{Binding IsPerformanceDraftValid}");
         Assert.Equal("True", (string?)valid.Attribute("Value"));
         Assert.Contains(valid.Elements(), e => (string?)e.Attribute("Property") == "Visibility" && (string?)e.Attribute("Value") == "Collapsed");
         var message = notice.Elements().Single(e => e.Name.LocalName == "TextBlock");
         Assert.Equal("{Binding PerformanceValidationText}", (string?)message.Attribute("Text"));
-        Assert.Equal("#D9363E", (string?)message.Attribute("Foreground"));
+        Assert.Equal("{DynamicResource DangerTextBrush}", (string?)message.Attribute("Foreground"));
     }
 
-    [Theory]
-    [InlineData("OemPresetPowerLimitWarning", "可能无法调节超过机械革命官方预设的功耗 PL 值。例如平衡模式默认最高 85 W，该限制无法被突破，但可以向下调整。若想尝试自定义调整，请使用狂暴模式，或在自定义模式方案中细调。")]
-    public void ImportantWarnings_KeepExactRedCopyOutsideDetails(string name, string expected)
+    // V1.1.1 S5: red is kept for failures and invalid values. What limits a preset is a note right under its two limits,
+    // with the full explanation in the question mark above them, and never inside something that has to be opened.
+    [Fact]
+    public void PresetLimitNote_StaysInViewWithItsFullExplanationOneHoverAway()
     {
-        var warning = Named(LoadWindow(), name);
-        Assert.Equal(expected, (string?)warning.Attribute("Text"));
-        Assert.Equal("#D9363E", (string?)warning.Attribute("Foreground"));
-        Assert.Null(warning.Attribute("Visibility"));
-        Assert.DoesNotContain(warning.Ancestors(), e => e.Name.LocalName == "Expander");
-        if (name == "OemPresetPowerLimitWarning")
-            Assert.Contains(warning.Ancestors(), e => (string?)e.Attribute(Xaml + "Name") == "CustomPowerLimitEditorPanel");
+        var window = LoadWindow();
+        var note = Named(window, "OemPresetPowerLimitWarning");
+        Assert.Equal("超过官方预设的部分不会生效；想突破请用狂暴或自定义模式。", (string?)note.Attribute("Text"));
+        Assert.DoesNotContain(note.Ancestors(), e => e.Name.LocalName == "Expander");
+        Assert.Same(Named(window, "PowerLimitCard"), note.ElementsBeforeSelf().Last());
+        Assert.Equal("可能无法调节超过机械革命官方预设的功耗 PL 值。例如平衡模式默认最高 85 W，该限制无法被突破，但可以向下调整。若想尝试自定义调整，请使用狂暴模式，或在自定义模式方案中细调。",
+            (string?)Named(window, "PowerLimitHelp").Attribute("ToolTip"));
     }
 
     [Fact]
-    public void FrequencyDelayWarning_KeepsExactRedCopyWithTheDelayOnItsOwnLine()
+    public void FrequencyDelayNote_SaysHowLongItLastsAndHowLateItShows()
     {
-        var warning = Named(LoadWindow(), "ProcessorFrequencyDelayWarning");
-        Assert.Equal(
-            new[] { "Run", "LineBreak", "Run" },
-            warning.Elements().Select(element => element.Name.LocalName).ToArray());
-        Assert.Equal(
-            new[] { "仅本次会话持有；退出自动恢复。", "生效可能延迟约 5–10 秒" },
-            warning.Elements().Where(element => element.Name.LocalName == "Run")
-                .Select(element => (string?)element.Attribute("Text")).ToArray());
-        Assert.Equal("#D9363E", (string?)warning.Attribute("Foreground"));
-        Assert.Null(warning.Attribute("Visibility"));
-        Assert.DoesNotContain(warning.Ancestors(), element => element.Name.LocalName == "Expander");
+        var row = Named(LoadWindow(), "ProcessorFrequencyLimitToggle").Parent!;
+        Assert.Equal("SettingRow", row.Name.LocalName);
+        Assert.Equal("仅本次运行有效，退出后恢复；约 5–10 秒生效", (string?)row.Attribute("Note"));
+        Assert.DoesNotContain(row.Ancestors(), element => element.Name.LocalName == "Expander");
     }
 
     [Fact]
-    public void AdvancedPerformance_UsesOneCompactReasonAndKeepsDynamicFeedbackVisible()
+    public void AdvancedPerformance_UsesOneCompactReasonAndLocksEveryPart()
     {
-        var panel = Named(LoadWindow(), "CustomAdvancedPerformancePanel");
-        Assert.DoesNotContain(panel.Descendants(), e => (string?)e.Attribute("Text") == "{Binding AdvancedPerformanceDescription}");
-        Assert.Contains(panel.Descendants(), e => (string?)e.Attribute("ToolTip") == "{Binding AdvancedPerformanceDescription}");
-        var reason = Named(panel, "PresetAdvancedPerformanceLockNotice");
-        Assert.Equal("仅在自定义模式可调整。", (string?)reason.Descendants().Single(e => e.Name.LocalName == "TextBlock").Attribute("Text"));
-        Assert.Equal("0,4", (string?)reason.Attribute("Padding"));
-        var status = panel.Descendants().Single(e => (string?)e.Attribute("Text") == "{Binding CustomPerformanceStatusText}");
-        Assert.DoesNotContain(status.Ancestors(), e => e.Name.LocalName is "Expander" or "ToolTip");
-        Assert.DoesNotContain(status.AncestorsAndSelf().TakeWhile(e => e != panel), e => e.Attribute("Visibility") is not null || e.Elements().Any(c => c.Name.LocalName.EndsWith(".Style", StringComparison.Ordinal)));
-        Assert.Equal("{Binding CanEditAdvancedPerformance}", (string?)Named(panel, "CustomCpuAdvancedCard").Attribute("IsEnabled"));
-        Assert.Equal("{Binding CanEditAdvancedPerformance}", (string?)Named(panel, "CustomGpuAdvancedCard").Attribute("IsEnabled"));
+        var performance = Named(LoadWindow(), "PerformanceDrawerContent");
+        var reason = Named(performance, "PresetAdvancedPerformanceLockNotice");
+        Assert.Equal(new[] { "当前档位的显卡功耗由官方预设管理", "切换到自定义模式后，可以调整 TGP、动态加速和频率偏移。" },
+            reason.Descendants().Where(e => e.Name.LocalName == "TextBlock").Select(e => (string?)e.Attribute("Text")));
+        foreach (var name in new[] { "CustomCpuPl4Row", "CustomCpuTemperatureRow", "CustomCpuMenuRow", "CustomGpuAdvancedPart" })
+            Assert.Equal("{Binding CanEditAdvancedPerformance}", (string?)Named(performance, name).Attribute("IsEnabled"));
     }
 
     [Fact]
@@ -84,8 +76,10 @@ public sealed class ReleasePresentationTests
     {
         var window = LoadWindow();
         var performance = Named(window, "PerformanceDrawerContent");
-        // One hint for the whole drawer; it names the AMD curve only when that card is shown.
-        Assert.Single(performance.Descendants(), e => (string?)e.Attribute("Text") == "{Binding PerformanceApplyHintText}");
+        // One hint for the whole page, in its header; it names the AMD curve only when that card is shown.
+        Assert.Contains("Facts(CurrentFanProfileLabel, PerformanceApplyHintText)",
+            File.ReadAllText(Locate("src", "RevoHelper.App", "Presentation", "MainWindowViewModel.PageHeader.cs")), StringComparison.Ordinal);
+        Assert.DoesNotContain(performance.Descendants(), e => (string?)e.Attribute("Text") == "{Binding PerformanceApplyHintText}");
         Assert.DoesNotContain(performance.Descendants(), e => (string?)e.Attribute("Text") == "调整后自动应用");
         Assert.DoesNotContain(performance.Descendants(), e => ((string?)e.Attribute("Text") ?? "").Contains("连续拖动", StringComparison.Ordinal));
         var sleep = Named(window, "LightingSleepTimerSelector");
@@ -95,33 +89,51 @@ public sealed class ReleasePresentationTests
             ((string?)e.Attribute("Text") ?? "").Contains("充电上限", StringComparison.Ordinal));
     }
 
+    // V1.1.1 S5: what a page's last action did is in its header, which every page shares: a success under the title, a
+    // failure or anything unconfirmed in full in the notice above the page. Neither can be folded away.
+    [Fact]
+    public void OperationFeedback_IsInTheHeaderOfEveryPage()
+    {
+        var window = LoadWindow();
+        var drawer = Named(window, "DrawerPanel");
+        foreach (var (name, binding) in new[] { ("DrawerSubtitleText", "DrawerSubtitle"), ("DrawerNoticeText", "DrawerNotice") })
+        {
+            var text = Named(drawer, name);
+            Assert.Equal($"{{Binding {binding}}}", (string?)text.Attribute("Text"));
+            Assert.DoesNotContain(text.Ancestors(), e => e.Name.LocalName is "Expander" or "ToolTip" or "ScrollViewer");
+        }
+        Assert.Equal("{Binding HasDrawerNotice, Converter={StaticResource ModeVisibilityConverter}}", (string?)Named(drawer, "DrawerNoticePanel").Attribute("Visibility"));
+        // The whole notice shows, whatever its length; the line under the title is cut only with its full text on hovering.
+        Assert.Null(Named(drawer, "DrawerNoticeText").Attribute("TextTrimming"));
+        Assert.Equal("{Binding DrawerSubtitle}", (string?)Named(drawer, "DrawerSubtitleText").Attribute("ToolTip"));
+        var header = File.ReadAllText(Locate("src", "RevoHelper.App", "Presentation", "MainWindowViewModel.PageHeader.cs"));
+        foreach (var page in new[] { "Performance", "Fan", "GpuOutput", "Lighting", "LiquidCooling", "Keyboard", "Battery", "DisplayColor" })
+            Assert.Contains($"[HomeDrawer.{page}] = new(", header, StringComparison.Ordinal);
+    }
+
     [Theory]
-    [InlineData("CustomPerformanceStatusText")]
-    [InlineData("ProcessorFrequencyLimitStatusText")]
-    [InlineData("LightingStatusText")]
-    [InlineData("LiquidCoolingStatusText")]
-    [InlineData("BatteryStatusText")]
-    [InlineData("FanStatusText")]
-    [InlineData("GpuOutputStatusText")]
-    [InlineData("DisplayColorStatusText")]
-    [InlineData("ConflictServiceOperationStatusText")]
-    public void OperationFeedback_IsNotHiddenInDetails(string binding)
+    [InlineData("ProcessorFrequencyLimitStatusText", false)]
+    [InlineData("Experiments.DynamicMessage", false)]
+    [InlineData("ShutdownStatusText", false)]
+    [InlineData("FanBoostStatusText", false)]
+    // The Intel services are a rarely needed part that opens on demand, with their feedback beside their buttons.
+    [InlineData("ConflictServiceOperationStatusText", true)]
+    [InlineData("Experiments.BootWaterMessage", true)]
+    public void OperationFeedback_BesideItsControlsIsNotHiddenOnItsOwn(string binding, bool insideExpander)
     {
         var status = LoadWindow().Descendants().Single(e => (string?)e.Attribute("Text") == "{Binding " + binding + "}");
-        Assert.Null(status.Attribute("Visibility"));
-        Assert.DoesNotContain(status.Ancestors(), e => e.Name.LocalName is "Expander" or "ToolTip");
+        Assert.DoesNotContain(status.Ancestors(), e => e.Name.LocalName == "ToolTip");
+        Assert.Equal(insideExpander, status.Ancestors().Any(e => e.Name.LocalName == "Expander"));
     }
 
     [Fact]
-    public void ReleaseBranding_UsesUndatedVersionAndHidesTheDuplicateHomeFooter()
+    public void ReleaseBranding_UsesUndatedVersion()
     {
         var window = LoadWindow();
         Assert.Equal("{Binding ReleaseBadgeText}", (string?)Named(window, "ReleaseStatusText").Attribute("Text"));
         Assert.Equal("{Binding AppVersionText}", (string?)Named(window, "SettingsVersionFooter").Attribute("Text"));
-        Assert.Equal("{Binding AppVersionText}", (string?)Named(window, "HomeVersionFooter").Attribute("Text"));
-        Assert.Equal("Collapsed", (string?)Named(window, "HomeVersionFooter").Attribute("Visibility"));
         var source = File.ReadAllText(Locate("src", "RevoHelper.App", "Presentation", "MainWindowViewModel.cs"));
-        Assert.Contains("public string ReleaseVersionText => \"V1.1.0\";", source, StringComparison.Ordinal);
+        Assert.Contains("public string ReleaseVersionText => \"V1.1.1\";", source, StringComparison.Ordinal);
         Assert.Contains("public string ReleaseBadgeText => ReleaseVersionText.Replace(", source, StringComparison.Ordinal);
         Assert.Contains("public string AppVersionText => $\"RevoHelper {ReleaseVersionText} · {UiCopy.OpenSourceAndFree}\";", source, StringComparison.Ordinal);
         foreach (var old in new[] { "BETA · V1", "Beta v1 ·", "Beta v0.0.1", "界面预览 v23" })
@@ -144,23 +156,20 @@ public sealed class ReleasePresentationTests
     }
 
     [Fact]
-    public void HomeSwitchDelayNotice_IsAboveReadOnlySensorStatusAndOnlyAppearsWhileSwitching()
+    public void HomeSwitchDelayNotice_TakesThePlaceOfTheStatusOnlyWhileSwitching()
     {
         var window = LoadWindow();
         var notice = Named(window, "PlatformSwitchDelayNotice");
-        var sensorStatus = Named(window, "HomeTelemetryStatusText");
-        Assert.Same(sensorStatus.Parent, notice.Parent);
-        var siblings = notice.Parent!.Elements().ToList();
-        Assert.True(siblings.IndexOf(notice) < siblings.IndexOf(sensorStatus));
+        var status = Named(window, "HomeStatusText");
+        Assert.Same(status.Parent, notice.Parent);
+        Assert.Equal((string?)status.Attribute("Grid.Column"), (string?)notice.Attribute("Grid.Column"));
         Assert.Equal("切换可能需要几秒，请稍候", (string?)notice.Attribute("Text"));
-        Assert.Equal("#D9363E", (string?)notice.Attribute("Foreground"));
-        Assert.Equal("16", (string?)notice.Attribute("Height"));
-        var style = notice.Elements().Single(e => e.Name.LocalName == "TextBlock.Style").Elements().Single();
-        Assert.Contains(style.Elements(), e => (string?)e.Attribute("Property") == "Visibility" && (string?)e.Attribute("Value") == "Collapsed");
-        var pending = style.Descendants().Single(e => e.Name.LocalName == "DataTrigger");
-        Assert.Equal("{Binding IsPlatformSwitchPending}", (string?)pending.Attribute("Binding"));
+        Assert.Equal("{Binding IsPlatformSwitchPending, Converter={StaticResource ModeVisibilityConverter}}", (string?)notice.Attribute("Visibility"));
+        var pending = status.Descendants().Single(e => e.Name.LocalName == "DataTrigger" && (string?)e.Attribute("Binding") == "{Binding IsPlatformSwitchPending}");
         Assert.Equal("True", (string?)pending.Attribute("Value"));
-        Assert.Contains(pending.Elements(), e => (string?)e.Attribute("Property") == "Visibility" && (string?)e.Attribute("Value") == "Visible");
+        Assert.Contains(pending.Elements(), e => (string?)e.Attribute("Property") == "Visibility" && (string?)e.Attribute("Value") == "Collapsed");
+        // The sensors' own line stays while switching.
+        Assert.DoesNotContain("IsPlatformSwitchPending", Named(window, "HomeTelemetryStatusText").ToString(), StringComparison.Ordinal);
         Assert.Equal("Switching can take a few seconds.",
             RevoHelper.App.Presentation.UiTextCatalog.Translate("切换可能需要几秒，请稍候", "en-US"));
     }
@@ -172,18 +181,17 @@ public sealed class ReleasePresentationTests
         Assert.DoesNotContain(window.Descendants(), e => (string?)e.Attribute(Xaml + "Name") == "GpuPowerFeedbackCard");
         Assert.DoesNotContain(window.Descendants(), e => (string?)e.Attribute("Text") == "{Binding GpuPowerStatusText}");
         Assert.DoesNotContain(window.Descendants(), e => ((string?)e.Attribute("Text") ?? "").Contains("松开滑块后应用", StringComparison.Ordinal));
-        Assert.Contains(window.Descendants(), e => (string?)e.Attribute("Text") == "{Binding CustomPerformanceStatusText}");
     }
 
     [Fact]
-    public void ReleaseMetadata_UsesV110()
+    public void ReleaseMetadata_UsesV111()
     {
         var project = XDocument.Load(Locate("src", "RevoHelper.App", "RevoHelper.App.csproj"));
-        Assert.Equal("1.1.0", project.Descendants("Version").Single().Value);
-        Assert.Equal("1.1.0.0", project.Descendants("AssemblyVersion").Single().Value);
-        // Above every V1.1.0 snapshot (S15 was 1.1.0.15), so the startup task moves to the release.
-        Assert.Equal("1.1.0.20", project.Descendants("FileVersion").Single().Value);
-        Assert.Equal("1.1.0+20261214", project.Descendants("InformationalVersion").Single().Value);
+        Assert.Equal("1.1.1", project.Descendants("Version").Single().Value);
+        Assert.Equal("1.1.1.0", project.Descendants("AssemblyVersion").Single().Value);
+        // Above every V1.1.1 snapshot (S8 was 1.1.1.8), so the startup task moves to the release.
+        Assert.Equal("1.1.1.10", project.Descendants("FileVersion").Single().Value);
+        Assert.Equal("1.1.1+20261225", project.Descendants("InformationalVersion").Single().Value);
         Assert.Empty(project.Descendants("Content"));
     }
 
@@ -203,8 +211,8 @@ public sealed class ReleasePresentationTests
     public void SharedBuildMetadata_UsesTheSameReleaseForCurrentAssemblies()
     {
         var defaults = XDocument.Load(Locate("Directory.Build.props"));
-        Assert.Equal("1.1.0", defaults.Descendants("Version").Single().Value);
-        Assert.Equal("1.1.0+20261214", defaults.Descendants("InformationalVersion").Single().Value);
+        Assert.Equal("1.1.1", defaults.Descendants("Version").Single().Value);
+        Assert.Equal("1.1.1+20261225", defaults.Descendants("InformationalVersion").Single().Value);
         Assert.Equal("Astral Memory", defaults.Descendants("Authors").Single().Value);
     }
 
@@ -213,9 +221,10 @@ public sealed class ReleasePresentationTests
     {
         var window = LoadWindow();
         foreach (var verbose in new[] { "控制器转接", "OEM 状态接口", "刷新率由 Windows 当前显示路径实时枚举", "系统启动项会回读确认", "Mini LED 局部调光技术的运用" })
-            Assert.DoesNotContain(window.Descendants(), e => ((string?)e.Attribute("Text") ?? "").Contains(verbose, StringComparison.Ordinal));
-        Assert.Equal("{Binding FanCurveModeHeading}", (string?)Named(window, "FanCurveModeHeading").Attribute("Text"));
-        Assert.Contains("SupportsMiniLedLocalDimming", Named(window, "DisplayFeatureTab").ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(window.Descendants(), e => $"{(string?)e.Attribute("Text")}{(string?)e.Attribute("Title")}{(string?)e.Attribute("Note")}".Contains(verbose, StringComparison.Ordinal));
+        // A note is one short line: what does not fit belongs in the row's question mark.
+        Assert.All(window.Descendants().Where(e => e.Name.LocalName == "SettingRow").Select(e => (string?)e.Attribute("Note") ?? ""),
+            note => Assert.True(note.StartsWith("{Binding ", StringComparison.Ordinal) || note.Length <= 36, note));
     }
 
     [Fact]
@@ -223,7 +232,11 @@ public sealed class ReleasePresentationTests
     {
         var warning = Named(LoadWindow(), "GpuOutputRestartWarning");
         Assert.Equal("切换后请点“重启”才会生效；开着快速启动时，关机再开机不会生效。请先保存工作，RevoHelper 不会自动重启。", (string?)warning.Attribute("Text"));
-        Assert.Equal("#D9363E", (string?)warning.Attribute("Foreground"));
+        // An amber notice with a warning sign, right above the button that applies the change.
+        Assert.Equal("{StaticResource PageNoticeTextStyle}", (string?)warning.Attribute("Style"));
+        var notice = warning.Ancestors().First(e => e.Name.LocalName == "Border");
+        Assert.Equal("{StaticResource PageNoticeStyle}", (string?)notice.Attribute("Style"));
+        Assert.Equal("ApplyGpuOutputModeButton", (string?)notice.ElementsAfterSelf().First().Attribute(Xaml + "Name"));
         Assert.Null(warning.Attribute("Visibility"));
         Assert.DoesNotContain(warning.Ancestors(), e => e.Name.LocalName is "Expander" or "ToolTip");
     }
@@ -231,15 +244,13 @@ public sealed class ReleasePresentationTests
     [Fact]
     public void HomeFooter_LongStatusRemainsVisibleAndFullTextIsAvailableOnHover()
     {
-        var window = LoadWindow();
-        foreach (var item in new[] { ("HomeStatusText", "{Binding StatusMessage}"), ("HomeVersionFooter", "{Binding AppVersionText}") })
-        {
-            var text = Named(window, item.Item1);
-            Assert.Equal(item.Item2, (string?)text.Attribute("Text"));
-            Assert.Equal(item.Item2, (string?)text.Attribute("ToolTip"));
-            Assert.Equal("CharacterEllipsis", (string?)text.Attribute("TextTrimming"));
-            Assert.Equal("0,0,6,0", (string?)text.Attribute("Margin"));
-        }
+        var status = Named(LoadWindow(), "HomeStatusText");
+        // A line of its own, as wide as the sensors' line beside it leaves.
+        Assert.Contains(status.Descendants(), e => e.Name.LocalName == "Setter" && (string?)e.Attribute("Property") == "Text" && (string?)e.Attribute("Value") == "{Binding StatusMessage}");
+        Assert.Equal("{Binding StatusMessage}", (string?)status.Attribute("ToolTip"));
+        Assert.Equal("CharacterEllipsis", (string?)status.Attribute("TextTrimming"));
+        var columns = status.Parent!.Elements().Single(e => e.Name.LocalName == "Grid.ColumnDefinitions").Elements().Select(e => (string?)e.Attribute("Width")).ToArray();
+        Assert.Equal("*", columns[int.Parse((string?)status.Attribute("Grid.Column") ?? "0")]);
     }
 
     private static XDocument LoadWindow()

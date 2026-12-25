@@ -13,6 +13,7 @@ public sealed partial class MainWindowViewModel
     private const string PowerChangedBeforeSwitchMessage = "供电状态变了，这次档位切换已取消，请重新选择。";
     private const string ChangedElsewhereBeforeSwitchMessage = "档位已在别处切换，这次档位切换已取消。";
     private const string UnconfirmedBeforeSwitchMessage = "无法确认当前档位，这次档位切换已取消，请重新选择。";
+    private const string NoLongerIdleBeforeSwitchMessage = "电脑又在使用了，没有自动切换档位。";
     private const string ChargeWaitTimedOutMessage = "限充等待超过一分钟，这次档位切换已取消，请重新选择。";
 
     // A frequency check of the confirmed mode that failed, was overwritten, or was cut short by a newer click or
@@ -45,6 +46,15 @@ public sealed partial class MainWindowViewModel
         public TimeSpan Polled { get; set; }
         public bool Expired => Polled >= ChargeWaitLimit ||
             milliseconds() - started >= (long)ChargeWaitLimit.TotalMilliseconds;
+    }
+
+    // A switch nobody clicked: it goes ahead only while its reason holds, and gives way to everything else.
+    private sealed class AutomaticSwitch(Func<bool> stillWanted)
+    {
+        /// <summary>Asked from any thread, so the answer may only read flags.</summary>
+        public bool StillWanted => stillWanted();
+        /// <summary>Its first command went to the hardware layer. From there it runs to its end like any switch.</summary>
+        public bool Started { get; set; }
     }
 
     /// <summary>The latest report set aside after <paramref name="count"/> reports had been, or null.</summary>
@@ -141,7 +151,8 @@ public sealed partial class MainWindowViewModel
     private async Task<bool> ApplyPlatformSelectionAsync(
         PlatformModeSelection selection,
         CancellationToken cancellationToken,
-        bool basicTurbo = false)
+        bool basicTurbo = false,
+        AutomaticSwitch? automatic = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (isShuttingDown || platformModeController is null) return false;
@@ -281,8 +292,9 @@ public sealed partial class MainWindowViewModel
                 (live == confirmedPlatformSelection || reports == Interlocked.Read(ref platformReportRevision)) &&
                 await ObservePlatformModeAsync(live, cancelled is null ? cancellationToken : CancellationToken.None) &&
                 requestRevision == Volatile.Read(ref platformRequestRevision) &&
-                // Followed elsewhere: what the observation said stays, even about the profile confirmed before.
-                !followElsewhere)
+                // Followed elsewhere: what the observation said stays, even about the profile confirmed before. So does
+                // what it said after an automatic switch that was withdrawn: nobody waits to hear about that one.
+                !followElsewhere && automatic is null)
             {
                 StatusMessage = shown;
             }
@@ -302,8 +314,10 @@ public sealed partial class MainWindowViewModel
             TraceControl("performance-request", $"request={requestRevision} gate-acquired");
             // No switch can run while this click is the latest, so the mode confirmed now stays its baseline.
             var baseline = confirmedPlatformSelection;
-            var waited = false;
-            while (Experiments.Charge.IsBusy && !Experiments.Charge.RecoveryPending)
+            // An automatic switch answers for the mode it was made in as a click that waited does. It waits for
+            // nothing itself: a later sample asks again.
+            var waited = automatic is not null;
+            while (automatic is null && Experiments.Charge.IsBusy && !Experiments.Charge.RecoveryPending)
             {
                 // The wait sends nothing, so it happens outside the gate: exit recovery and other work never
                 // queue behind it. Without a confirmed mode, one read before waiting gives the baseline.
@@ -326,6 +340,10 @@ public sealed partial class MainWindowViewModel
             long setAsideBeforeLive = 0;
             if (Volatile.Read(ref powerSourceRevision) != powerAtClick) dropReason = PowerChangedBeforeSwitchMessage;
             else if (waited && deadline.Expired) dropReason = ChargeWaitTimedOutMessage;
+            // Before preparing: that already ends a temporary cap, and would settle an old charge session.
+            else if (automatic is not null &&
+                (Experiments.Charge.IsBusy || Experiments.Charge.RecoveryPending || !automatic.StillWanted))
+                dropReason = NoLongerIdleBeforeSwitchMessage;
             else if (waited)
             {
                 setAsideBeforeLive = Interlocked.Read(ref setAsideReportRevision);
@@ -336,6 +354,7 @@ public sealed partial class MainWindowViewModel
                 else if (deadline.Expired) dropReason = ChargeWaitTimedOutMessage;
                 else if (live is null || baseline is null) dropReason = UnconfirmedBeforeSwitchMessage;
                 else if (live != baseline) dropReason = ChangedElsewhereBeforeSwitchMessage;
+                else if (automatic?.StillWanted == false) dropReason = NoLongerIdleBeforeSwitchMessage;
             }
             if (dropReason is not null)
             {
@@ -362,8 +381,10 @@ public sealed partial class MainWindowViewModel
                 else if (waited && ((found is not null && found != live) ||
                     (SetAsideSince(setAsideBeforeLive) is { } report && report != live)))
                     droppedAtCommand = ChangedElsewhereBeforeSwitchMessage;
+                else if (automatic?.StillWanted == false) droppedAtCommand = NoLongerIdleBeforeSwitchMessage;
                 if (droppedAtCommand is not null) return false;
                 switchStarted = true;
+                if (automatic is not null) automatic.Started = true;
                 return true;
             }
             var owedBeforeCommand = frequencyRetryOwed;

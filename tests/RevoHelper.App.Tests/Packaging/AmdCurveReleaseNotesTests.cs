@@ -46,7 +46,7 @@ public sealed class AmdCurveReleaseNotesTests
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "RevoHelper.sln"))) directory = directory.Parent;
         Assert.NotNull(directory);
         var notes = File.ReadAllText(Path.Combine(directory.FullName, "docs", "release", "V1.1.0.md"));
-        var start = notes.IndexOf("## AMD 曲线优化（Beta）", StringComparison.Ordinal);
+        var start = notes.IndexOf("## AMD 处理器电压曲线优化（Beta）", StringComparison.Ordinal);
         Assert.True(start >= 0, "The V1.1.0 notes have no AMD Beta section.");
         var end = notes.IndexOf("\n### ", start, StringComparison.Ordinal);
         return end < 0 ? notes[start..] : notes[start..end];

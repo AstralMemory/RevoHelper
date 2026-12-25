@@ -29,6 +29,29 @@ public sealed class HomeDashboardFactoryTests
         Assert.Equal("N/A", cpu.Power);
     }
 
+    // V1.1.1: the maker and the core count are left out, since the line below the name gives the cores and threads.
+    [Theory]
+    [InlineData("Intel(R) Core(TM) Ultra 9 275HX", "Core Ultra 9 275HX")]
+    [InlineData("AMD Ryzen 9 9955HX 16-Core Processor", "Ryzen 9 9955HX")]
+    [InlineData("AMD Ryzen 7 7840HS with Radeon Graphics", "Ryzen 7 7840HS")]
+    [InlineData("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "Ryzen AI 9 HX 370 w/ Radeon 890M")]
+    [InlineData("Example CPU 3000", "Example CPU 3000")]
+    public void Create_ShortensTheCpuNameButNotItsModel(string windowsName, string shown) =>
+        Assert.Equal(shown, Assert.Single(HomeDashboardFactory.Create(Identity with { ProcessorName = windowsName }, []).Devices).Model);
+
+    // V1.1.1 S7: the user noted that graphics cards hold themselves at 80 to 87 °C and that 80 suits thin machines. The
+    // processor of a machine with a discrete GPU passes 80 in every game, so it keeps 90.
+    [Fact]
+    public void Create_GivesEachDeviceItsOwnHotTemperature()
+    {
+        static double[] Limits(params string[] adapters) => [.. HomeDashboardFactory.Create(Identity, adapters).Devices.Select(device => device.HotFromCelsius)];
+
+        // Processor, discrete GPU, and integrated graphics on the processor's own chip.
+        Assert.Equal([90, 80, 90], Limits("NVIDIA GeForce RTX 5090 Laptop GPU", "Intel(R) Graphics"));
+        Assert.Equal([80, 80], Limits("Intel(R) Arc(TM) 140V GPU"));
+        Assert.Equal([80], Limits());
+    }
+
     [Fact]
     public void Create_AddsDetectedIntegratedAndDiscreteGpuRows()
     {

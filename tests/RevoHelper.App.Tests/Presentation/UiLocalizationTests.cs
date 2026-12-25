@@ -50,6 +50,13 @@ public sealed class UiLocalizationTests
     [InlineData("10 秒", "10 s")]
     [InlineData("2 分钟", "2 min")]
     [InlineData("当前：狂暴模式 · 静音", "Current: Turbo · Quiet")]
+    [InlineData("正在测量：javaw（最近使用的程序）\n显示程序提交的帧率；插帧后的帧数可能不同。", "Measuring: javaw (the program used last)\nShows application-presented frames; frame-generation results may differ.")]
+    [InlineData("正在测量：one\n没有收到它的画面，FPS 显示“—”。", "Measuring: one\nNo frames from it yet, so FPS shows “—”.")]
+    [InlineData("设置暂未保存：disk full", "Settings not saved yet: disk full")]
+    [InlineData("已观察 3 分钟 · 空闲 96%（需要 5 分钟、90% 以上）", "Observed 3 min · Idle 96% (needs 5 min and 90%)")]
+    [InlineData("09:47 已自动切到办公模式，原来是狂暴模式 · 高能。", "09:47 Switched to Office automatically; it was Turbo · High.")]
+    [InlineData("09:47 已自动切到办公模式，原来是自定义模式 2。", "09:47 Switched to Office automatically; it was Custom 2.")]
+    [InlineData("电脑空闲，已自动切到办公模式；原来是平衡模式。", "Idle: switched to Office automatically; it was Balanced.")]
     [InlineData("只读传感器 · 更新于 18:30:20", "Read-only sensors · Updated 18:30:20")]
     [InlineData("状态：未连接", "Status: Disconnected")]
     [InlineData("24 核 · 24 线程", "24 cores · 24 threads")]
@@ -71,7 +78,7 @@ public sealed class UiLocalizationTests
     [InlineData("灯区已关闭：参数仅保存，打开后自动应用", "Zone is off: settings are saved and apply when it turns on")]
     [InlineData("海岸灯带已关闭并回读确认。", "Light bar turned off and verified.")]
     [InlineData("海岸灯带电源写入后未得到目标状态回读。", "Light bar: power was sent, but the readback did not confirm it.")]
-    [InlineData("海岸灯带已选择 #00B0FF；等待自动应用。", "Light bar: #00B0FF selected; applying automatically.")]
+    [InlineData("海岸灯带已选择 #00B0FF；等待自动应用。", "Light bar: #00B0FF, applying…")]
     [InlineData("耀世流光键盘方案已应用并回读。", "Rainbow flow keyboard preset applied and verified.")]
     [InlineData("键盘与灯带自动熄灯档位 2 分钟 已回读确认。", "Keyboard and light-bar sleep timer set to 2 min and verified.")]
     [InlineData("蓝牙已开启并回读确认。", "Bluetooth turned on and verified.")]
@@ -80,7 +87,6 @@ public sealed class UiLocalizationTests
     [InlineData("读取灯光能力失败：GCU timeout", "Reading lighting capabilities failed: GCU timeout")]
     [InlineData("整机档位读取失败 · GCU timeout", "Reading the profile failed · GCU timeout")]
     [InlineData("显卡输出控制器未接入", "GPU output control is not connected")]
-    [InlineData("没有可测画面时 FPS 显示为“—”，硬件信息仍会更新。", "FPS shows “—” when no frames can be measured; hardware readings still update.")]
     [InlineData("驱动生效上限 150 W，显卡最大 175 W。", "Driver limit in effect: 150 W; GPU maximum: 175 W.")]
     [InlineData("驱动生效上限 112.5 W，显卡最大 115 W。", "Driver limit in effect: 112.5 W; GPU maximum: 115 W.")]
     [InlineData("生成失败：读取超时", "Could not create the report: 读取超时")]
@@ -153,16 +159,16 @@ public sealed class UiLocalizationTests
         {
             vm.OpenPerformanceMonitor();
             vm.SelectedUiLanguageCode = "en-US";
-            Assert.Equal("Performance monitor (floating bar)", vm.DrawerTitle);
-            Assert.Equal("Monitor is off.", vm.Monitor.StatusText);
+            Assert.Equal("Performance monitor", vm.DrawerTitle);
+            Assert.Equal("Frames are measured once the monitor is on.", vm.Monitor.StatusText);
             Assert.Equal("en-US", settings.Saved!.UiLanguageCode);
             Assert.False(vm.Monitor.IsEnabled);
             vm.SelectedUiThemeCode = "dark";
             Assert.Equal("dark", settings.Saved.UiThemeCode);
             Assert.Equal("en-US", settings.Saved.UiLanguageCode);
             vm.SelectedUiLanguageCode = "zh-CN";
-            Assert.Equal("性能监控（外置监控小横条）", vm.DrawerTitle);
-            Assert.Equal("监控已关闭。", vm.Monitor.StatusText);
+            Assert.Equal("性能监控", vm.DrawerTitle);
+            Assert.Equal("开启小窗后才会测量帧率。", vm.Monitor.StatusText);
         }
         finally { UiLanguageService.Current.SetLanguage("zh-CN"); }
     }

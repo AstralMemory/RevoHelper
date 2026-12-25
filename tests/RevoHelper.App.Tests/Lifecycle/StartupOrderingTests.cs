@@ -117,7 +117,7 @@ public sealed class StartupOrderingTests
     }
 
     [Fact]
-    public void App_WindowsStartupLaunch_InitializesThenHidesToTray()
+    public void App_WindowsStartupLaunch_LeavesTheWindowDeferredAndBackgroundWorkRunning()
     {
         var sourcePath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..",
@@ -125,10 +125,30 @@ public sealed class StartupOrderingTests
         var source = File.ReadAllText(sourcePath);
 
         Assert.Contains("StartupCommand.IsStartupLaunch(e.Args)", source, StringComparison.Ordinal);
-        var showIndex = source.IndexOf("window.Show();", StringComparison.Ordinal);
-        var hideIndex = source.IndexOf("window.Hide();", StringComparison.Ordinal);
-        Assert.True(showIndex >= 0 && hideIndex > showIndex,
-            "A login launch must initialize WPF and its tray icon before hiding the main window.");
+        var factory = source.IndexOf("new Lazy<MainWindow>", StringComparison.Ordinal);
+        var create = source.IndexOf("new MainWindow(viewModel)", StringComparison.Ordinal);
+        var manual = source.IndexOf("if (!launchedFromWindowsStartup || manualChargeLimit is not null)", StringComparison.Ordinal);
+        var show = source.IndexOf("window.Show();", StringComparison.Ordinal);
+        Assert.True(factory >= 0 && factory < create && create < manual && manual < show);
+        Assert.DoesNotContain("window.Hide();", source, StringComparison.Ordinal);
+        Assert.Contains("if (launchedFromWindowsStartup) ShutdownMode = ShutdownMode.OnExplicitShutdown;", source);
+        Assert.Contains("DisplayWakeListener.Start(", source);
+        Assert.Contains("SettingsRequested += () => ShowPerformanceMonitorSettings(home.Value)", source);
+        var afterShow = source[show..];
+        Assert.Contains("systemTrayController = new(home, viewModel);", afterShow);
+        Assert.Contains("StartTelemetry(viewModel, displayUpdates);", afterShow);
+        Assert.Contains("StartOemStatus(viewModel);", afterShow);
+        Assert.Contains("ResumeChargeLimitAsync(viewModel,", afterShow);
+
+        var tray = File.ReadAllText(Path.Combine(Path.GetDirectoryName(sourcePath)!, "SystemTrayController.cs"));
+        var open = tray.IndexOf("private void ShowWindow()", StringComparison.Ordinal);
+        var close = tray.IndexOf("private void CloseApplication()", StringComparison.Ordinal);
+        Assert.DoesNotContain("home.Value", tray[..open]);
+        Assert.Contains("home.Value", tray[open..close]);
+        var exit = tray[close..];
+        Assert.True(exit.IndexOf("if (home.IsValueCreated)", StringComparison.Ordinal) >= 0);
+        Assert.True(exit.IndexOf("home.Value", StringComparison.Ordinal) > exit.IndexOf("if (home.IsValueCreated)", StringComparison.Ordinal));
+        Assert.Contains("Application.Current.Shutdown();", exit);
     }
 
     [Fact]

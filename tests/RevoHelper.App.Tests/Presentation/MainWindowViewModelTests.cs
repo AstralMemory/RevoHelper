@@ -597,7 +597,7 @@ public sealed partial class MainWindowViewModelTests
     }
 
     // V1.0.8 Snapshot 7: the exit closes the official window and tray once; the long-term switch
-    // stays as it was. Snapshot 8: the red pill is the exit, and turns grey and disabled after it.
+    // stays as it was. V1.1.1: the row says what runs, and its button is there only while there is something to exit.
     [Fact]
     public async Task ExitButton_ClosesTheOfficialWindowAndTrayOnce()
     {
@@ -608,7 +608,8 @@ public sealed partial class MainWindowViewModelTests
             officialFrontendExit: new OfficialFrontendExit(frontends, (_, _) => Task.CompletedTask));
         viewModel.OpenSettings();
         Assert.True(viewModel.IsOfficialFrontendRunning);
-        Assert.Equal("正在运行 · 退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("正在运行", viewModel.OfficialConsoleExitStateText);
+        Assert.Equal("退出", viewModel.OfficialConsoleExitButtonText);
         Assert.True(viewModel.CanExitOfficialConsoleNow);
         Assert.True(viewModel.IsOfficialConsoleRunning);
 
@@ -616,7 +617,7 @@ public sealed partial class MainWindowViewModelTests
 
         Assert.Equal(new[] { tray }, frontends.Closed);
         Assert.False(viewModel.IsOfficialFrontendRunning);
-        Assert.Equal("已退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("已退出", viewModel.OfficialConsoleExitStateText);
         Assert.False(viewModel.CanExitOfficialConsoleNow);
         Assert.False(viewModel.IsOfficialConsoleRunning);
         Assert.Equal("已退出官方控制台，后台服务保留", viewModel.StatusMessage);
@@ -634,12 +635,12 @@ public sealed partial class MainWindowViewModelTests
         viewModel.OpenSettings();
 
         var exiting = viewModel.ExitOfficialConsoleNowAsync();
-        Assert.Equal("正在退出…", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("正在退出…", viewModel.OfficialConsoleExitStateText);
         Assert.False(viewModel.CanExitOfficialConsoleNow);
         gate.Set();
         await exiting.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.Equal("已退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("已退出", viewModel.OfficialConsoleExitStateText);
     }
 
     [Fact]
@@ -649,7 +650,8 @@ public sealed partial class MainWindowViewModelTests
         var frontends = new FakeOfficialFrontends { HasUnknown = true };
         var viewModel = CreateViewModel(officialFrontendExit: new OfficialFrontendExit(frontends));
         viewModel.OpenSettings();
-        Assert.Equal("状态未知 · 重查", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("状态未知", viewModel.OfficialConsoleExitStateText);
+        Assert.Equal("重查", viewModel.OfficialConsoleExitButtonText);
         Assert.True(viewModel.CanExitOfficialConsoleNow);
         Assert.Null(viewModel.IsOfficialConsoleRunning);
 
@@ -658,11 +660,12 @@ public sealed partial class MainWindowViewModelTests
         await viewModel.ExitOfficialConsoleNowAsync();
 
         Assert.Empty(frontends.Closed);
-        Assert.Equal("正在运行 · 退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("正在运行", viewModel.OfficialConsoleExitStateText);
+        Assert.Equal("退出", viewModel.OfficialConsoleExitButtonText);
         Assert.True(viewModel.CanExitOfficialConsoleNow);
         await viewModel.ExitOfficialConsoleNowAsync();
         Assert.Equal(new[] { tray }, frontends.Closed);
-        Assert.Equal("已退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("已退出", viewModel.OfficialConsoleExitStateText);
     }
 
     [Fact]
@@ -679,7 +682,7 @@ public sealed partial class MainWindowViewModelTests
         frontends.RefuseClose = false;
         await viewModel.ExitOfficialConsoleNowAsync();
         Assert.Equal(new[] { tray }, frontends.Closed);
-        Assert.Equal("已退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("已退出", viewModel.OfficialConsoleExitStateText);
     }
 
     [Fact]
@@ -701,8 +704,8 @@ public sealed partial class MainWindowViewModelTests
         Assert.Empty(frontends.Closed);
     }
 
-    // Snapshot 8: someone who opens the official console while settings show the grey pill finds
-    // it red again on coming back to the window. With settings closed nothing is checked.
+    // Snapshot 8: someone who opens the official console while settings are open finds the exit
+    // button there on coming back to the window. With settings closed nothing is checked.
     [Fact]
     public void ComingBackToTheWindow_ChecksTheOfficialConsoleOnlyWhileSettingsAreOpen()
     {
@@ -710,12 +713,12 @@ public sealed partial class MainWindowViewModelTests
         var viewModel = CreateViewModel(
             officialFrontendExit: new OfficialFrontendExit(frontends, (_, _) => Task.CompletedTask));
         viewModel.OpenSettings();
-        Assert.Equal("已退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("已退出", viewModel.OfficialConsoleExitStateText);
         Assert.False(viewModel.CanExitOfficialConsoleNow);
 
         frontends.Start(new OfficialFrontendProcess(7, "SystrayComponent"));
         viewModel.RefreshOfficialConsoleStatusIfSettingsOpen();
-        Assert.Equal("正在运行 · 退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("正在运行", viewModel.OfficialConsoleExitStateText);
         Assert.True(viewModel.CanExitOfficialConsoleNow);
 
         viewModel.CloseDrawer();
@@ -733,7 +736,7 @@ public sealed partial class MainWindowViewModelTests
         await viewModel.ExitOfficialConsoleNowAsync();
 
         Assert.Equal("官方控制台没有在运行", viewModel.StatusMessage);
-        Assert.Equal("已退出", viewModel.OfficialConsoleExitButtonText);
+        Assert.Equal("已退出", viewModel.OfficialConsoleExitStateText);
     }
 
     [Fact]
@@ -773,8 +776,8 @@ public sealed partial class MainWindowViewModelTests
             if (enableAgain) viewModel.ExitOfficialConsole = true;
             viewModel.PropertyChanged += (_, args) =>
             {
-                if (args.PropertyName == nameof(viewModel.OfficialConsoleExitButtonText) &&
-                    viewModel.OfficialConsoleExitButtonText != "正在退出…")
+                if (args.PropertyName == nameof(viewModel.OfficialConsoleExitStateText) &&
+                    viewModel.OfficialConsoleExitStateText != "正在退出…")
                     finished.TrySetResult();
             };
         }
@@ -1273,9 +1276,9 @@ public sealed partial class MainWindowViewModelTests
     {
         var viewModel = new MainWindowViewModel(CreateDashboard());
 
-        Assert.Equal("V1.1.0", viewModel.ReleaseVersionText);
-        Assert.Equal("V1.1.0", viewModel.ReleaseBadgeText);
-        Assert.Equal("RevoHelper V1.1.0 · 免费使用", viewModel.AppVersionText);
+        Assert.Equal("V1.1.1", viewModel.ReleaseVersionText);
+        Assert.Equal("V1.1.1", viewModel.ReleaseBadgeText);
+        Assert.Equal("RevoHelper V1.1.1 · 免费使用", viewModel.AppVersionText);
     }
 
     [Fact]
@@ -1293,7 +1296,7 @@ public sealed partial class MainWindowViewModelTests
         Assert.Equal("Laptop performance profiles", viewModel.UiCopy.HomeTitle);
         Assert.Equal("Performance", viewModel.DrawerTitle);
         Assert.Equal("Tuning", viewModel.UiCopy.PerformanceEntryTitle);   // the home button is too narrow for "Performance"
-        Assert.Equal("RevoHelper V1.1.0 · Free to use", viewModel.AppVersionText);
+        Assert.Equal("RevoHelper V1.1.1 · Free to use", viewModel.AppVersionText);
     }
 
     [Fact]
@@ -1764,7 +1767,7 @@ public sealed partial class MainWindowViewModelTests
     [Theory]
     [InlineData("office", "当前：办公模式", "#22A967", "#DDF8E8")]
     [InlineData("balanced", "当前：平衡模式", "#2185F4", "#DCEEFF")]
-    [InlineData("custom", "当前：自定义模式", "#D58A00", "#FFF0D8")]
+    [InlineData("custom", "当前：自定义模式", "#C77F00", "#FFF0D8")]
     public void SelectProfile_UpdatesFanEditorModePresentation(
         string profileId,
         string expectedLabel,
@@ -3740,6 +3743,71 @@ public sealed partial class MainWindowViewModelTests
         Assert.Contains("重启", viewModel.GpuOutputStatusText, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(GpuOutputMode.Hybrid, GpuOutputMode.Integrated, false)]   // the panel is on the iGPU either way
+    [InlineData(GpuOutputMode.Integrated, GpuOutputMode.Hybrid, false)]
+    [InlineData(GpuOutputMode.Hybrid, GpuOutputMode.Discrete, false)]
+    [InlineData(GpuOutputMode.Discrete, GpuOutputMode.Integrated, true)]
+    [InlineData(GpuOutputMode.Discrete, GpuOutputMode.Hybrid, null)]      // unknown panel
+    public async Task GpuOutput_AModeChosenHereIsNotCalledInUseBeforeTheRestart(GpuOutputMode running, GpuOutputMode chosen, bool? panelOnDiscrete)
+    {
+        var gpu = new RecordingGpuOutputModeController(new(running, new(true, true, true), panelOnDiscrete));
+        var vm = CreateViewModel(gpuOutputModeController: gpu);
+        string Tag(GpuOutputMode mode) => mode switch
+        {
+            GpuOutputMode.Hybrid => vm.HybridGpuModeTag,
+            GpuOutputMode.Discrete => vm.DiscreteGpuModeTag,
+            _ => vm.IntegratedGpuModeTag
+        };
+        async Task Choose(GpuOutputMode mode)
+        {
+            vm.SelectedGpuOutputMode = mode;
+            await vm.ApplyGpuOutputModeAsync(CancellationToken.None);
+            Assert.Equal(mode, gpu.LastApplied);
+        }
+
+        await vm.OpenGpuOutputAsync(CancellationToken.None);
+        Assert.Equal("正在使用", Tag(running));
+
+        await Choose(chosen);
+        Assert.True(vm.HasDrawerNotice);
+        Assert.Equal("重启后生效", Tag(chosen));
+        Assert.Equal("重启后生效", vm.HomeGpuOutputState);
+
+        // Reading the setting again, as when the page is opened again or the official service reconnects, changes nothing.
+        await vm.OpenGpuOutputAsync(CancellationToken.None);
+        Assert.Equal("重启后生效", Tag(chosen));
+        Assert.Equal("重启后生效", vm.HomeGpuOutputState);
+        Assert.Contains("尚未生效", vm.GpuOutputStatusText, StringComparison.Ordinal);
+        Assert.StartsWith("重启后切换到", vm.DrawerSubtitle, StringComparison.Ordinal);
+
+        // Back to the mode that never stopped running: nothing waits for a restart any more.
+        await Choose(running);
+        Assert.Equal("正在使用", Tag(running));
+        Assert.Equal("", Tag(chosen));
+        Assert.NotEqual("重启后生效", vm.HomeGpuOutputState);
+        Assert.False(vm.HasDrawerNotice);
+        Assert.StartsWith("当前：", vm.GpuOutputStatusText, StringComparison.Ordinal);
+        Assert.Equal(vm.GpuOutputStatusText, vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task GpuOutput_WithTwoSwitchesBeforeTheRestartOnlyTheRunningModeIsInUse()
+    {
+        // Set to hybrid by another program, still running on the discrete GPU.
+        var gpu = new RecordingGpuOutputModeController(new(GpuOutputMode.Hybrid, new(true, true, true), PanelOnDiscreteGpu: true));
+        var vm = CreateViewModel(gpuOutputModeController: gpu);
+        await vm.OpenGpuOutputAsync(CancellationToken.None);
+
+        vm.SelectedGpuOutputMode = GpuOutputMode.Integrated;
+        await vm.ApplyGpuOutputModeAsync(CancellationToken.None);
+        Assert.Equal(("", "正在使用", "重启后生效"), (vm.HybridGpuModeTag, vm.DiscreteGpuModeTag, vm.IntegratedGpuModeTag));
+
+        vm.SelectedGpuOutputMode = GpuOutputMode.Discrete;
+        await vm.ApplyGpuOutputModeAsync(CancellationToken.None);
+        Assert.Equal(("", "正在使用", ""), (vm.HybridGpuModeTag, vm.DiscreteGpuModeTag, vm.IntegratedGpuModeTag));
+    }
+
     [Fact]
     public void AlwaysOnTop_PersistsTheChangedPreference()
     {
@@ -4733,54 +4801,61 @@ public sealed partial class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task LiquidCoolingSmartSwitchPreservesAndRestoresLastManualPosition()
+    public async Task LiquidCoolingStrategyChoicesSendExactlyWhatWasChosenAndMarkWhatWasReadBack()
     {
         var controls = new RecordingQuickControlsController();
         var vm = CreateViewModel(quickControlsController: controls);
         await vm.OpenLiquidCoolingAsync(CancellationToken.None);
-        vm.SelectedLiquidCoolingManualIndex = 3;
-        await vm.ApplyLiquidCoolingManualStrategyAsync(CancellationToken.None);
-        Assert.Equal(LiquidCoolingFanMode.Maximum, controls.LiquidFanMode);
-        await vm.SetLiquidCoolingSmartAsync(true, CancellationToken.None);
-        Assert.True(vm.IsLiquidCoolingSmartStrategy);
-        Assert.False(vm.CanChooseLiquidCoolingManualStrategy);
-        Assert.Equal(3, vm.SelectedLiquidCoolingManualIndex);
-        vm.SelectedLiquidCoolingManualIndex = 0;
-        Assert.Equal(3, vm.SelectedLiquidCoolingManualIndex);
-        await vm.SetLiquidCoolingSmartAsync(false, CancellationToken.None);
-        Assert.False(vm.IsLiquidCoolingSmartStrategy);
-        Assert.True(vm.CanChooseLiquidCoolingManualStrategy);
-        Assert.Equal(LiquidCoolingFanMode.Maximum, controls.LiquidFanMode);
-        Assert.Equal(new[] { LiquidCoolingFanMode.Maximum, LiquidCoolingFanMode.Auto, LiquidCoolingFanMode.Maximum }, controls.LiquidFanRequests);
-    }
-
-    [Fact]
-    public async Task LiquidCoolingSliderDraftAndInvalidPositionsNeverWriteUntilCommitted()
-    {
-        var controls = new RecordingQuickControlsController();
-        var vm = CreateViewModel(quickControlsController: controls);
-        await vm.OpenLiquidCoolingAsync(CancellationToken.None);
-        vm.SelectedLiquidCoolingManualIndex = 0;
-        vm.SelectedLiquidCoolingManualIndex = 4;
-        vm.SelectedLiquidCoolingManualIndex = -1;
-        Assert.Equal(0, vm.SelectedLiquidCoolingManualIndex);
         Assert.Empty(controls.LiquidFanRequests);
-        await vm.ApplyLiquidCoolingManualStrategyAsync(CancellationToken.None);
-        Assert.Equal(LiquidCoolingFanMode.Quieter, controls.LiquidFanMode);
+        foreach (var (mode, isMarked) in new (LiquidCoolingFanMode, Func<bool>)[]
+        {
+            (LiquidCoolingFanMode.Maximum, () => vm.IsLiquidCoolingMaximumStrategy),
+            (LiquidCoolingFanMode.Auto, () => vm.IsLiquidCoolingSmartStrategy),
+            (LiquidCoolingFanMode.Quieter, () => vm.IsLiquidCoolingQuieterStrategy),
+            (LiquidCoolingFanMode.Quiet, () => vm.IsLiquidCoolingQuietStrategy),
+            (LiquidCoolingFanMode.Balanced, () => vm.IsLiquidCoolingBalancedStrategy)
+        })
+        {
+            await vm.SetLiquidCoolingStrategyAsync(mode, CancellationToken.None);
+            Assert.Equal(mode, controls.LiquidFanMode);
+            Assert.True(isMarked(), mode.ToString());
+            Assert.Single(new[] { vm.IsLiquidCoolingSmartStrategy, vm.IsLiquidCoolingQuieterStrategy, vm.IsLiquidCoolingQuietStrategy,
+                vm.IsLiquidCoolingBalancedStrategy, vm.IsLiquidCoolingMaximumStrategy }, marked => marked);
+        }
+        Assert.Equal(new[] { LiquidCoolingFanMode.Maximum, LiquidCoolingFanMode.Auto, LiquidCoolingFanMode.Quieter,
+            LiquidCoolingFanMode.Quiet, LiquidCoolingFanMode.Balanced }, controls.LiquidFanRequests);
     }
 
     [Fact]
-    public async Task RejectedLiquidCoolingStrategyRestoresSliderToActualReadback()
+    public async Task LiquidCoolingStrategyIsNotSentBeforeTheCoolerCanBeControlled()
+    {
+        var controls = new RecordingQuickControlsController();
+        var vm = CreateViewModel(quickControlsController: controls);
+        Assert.False(vm.CanControlLiquidCoolingStrategy);
+        var raised = new List<string?>();
+        vm.PropertyChanged += (_, args) => raised.Add(args.PropertyName);
+        await vm.SetLiquidCoolingStrategyAsync(LiquidCoolingFanMode.Maximum, CancellationToken.None);
+        Assert.Empty(controls.LiquidFanRequests);
+        // The click has already marked its button; this is what moves the mark back.
+        Assert.Contains(nameof(vm.IsLiquidCoolingMaximumStrategy), raised);
+    }
+
+    [Fact]
+    public async Task RejectedLiquidCoolingStrategyKeepsTheActualOneMarked()
     {
         var controls = new RecordingQuickControlsController { RejectLiquidFan = true };
         var vm = CreateViewModel(quickControlsController: controls);
         await vm.OpenLiquidCoolingAsync(CancellationToken.None);
-        vm.SelectedLiquidCoolingManualIndex = 3;
-        await vm.ApplyLiquidCoolingManualStrategyAsync(CancellationToken.None);
-        Assert.Equal(2, vm.SelectedLiquidCoolingManualIndex);
+        var raised = new List<string?>();
+        vm.PropertyChanged += (_, args) => raised.Add(args.PropertyName);
+        await vm.SetLiquidCoolingStrategyAsync(LiquidCoolingFanMode.Maximum, CancellationToken.None);
+        Assert.True(vm.IsLiquidCoolingBalancedStrategy);
+        Assert.False(vm.IsLiquidCoolingMaximumStrategy);
+        await vm.SetLiquidCoolingStrategyAsync(LiquidCoolingFanMode.Auto, CancellationToken.None);
         Assert.False(vm.IsLiquidCoolingSmartStrategy);
-        await vm.SetLiquidCoolingSmartAsync(true, CancellationToken.None);
-        Assert.False(vm.IsLiquidCoolingSmartStrategy);
+        foreach (var name in new[] { nameof(vm.IsLiquidCoolingSmartStrategy), nameof(vm.IsLiquidCoolingQuieterStrategy), nameof(vm.IsLiquidCoolingQuietStrategy),
+            nameof(vm.IsLiquidCoolingBalancedStrategy), nameof(vm.IsLiquidCoolingMaximumStrategy) })
+            Assert.Contains(name, raised);
     }
 
     [Fact]
@@ -5353,6 +5428,24 @@ public sealed partial class MainWindowViewModelTests
         Assert.Equal([LightingZone.Keyboard], controls.AppliedLightingZones);
         Assert.Empty(controls.LightingTimerRequests);
         Assert.Contains("键盘", viewModel.LightingStatusText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ApplyLightingProfile_ConfirmedOnlyInPartSaysWhatIsMissing()
+    {
+        const string partly = "键盘背光灯效已确认；颜色未回读确认，请以实际灯光为准。";
+        var controls = new RecordingQuickControlsController { LightingApplyResult = new(true, partly) { PartlyConfirmed = true } };
+        controls.AvailableLightingZones.Add(LightingZone.Keyboard);
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.OpenLightingAsync(CancellationToken.None);
+
+        await vm.ApplyLightingProfileAsync(LightingProfileCatalog.BuiltIns[0], CancellationToken.None);
+        Assert.Equal(partly, vm.LightingStatusText);
+        Assert.False(vm.IsLightingStatusProblem);
+
+        controls.LightingApplyResult = new(true, "键盘背光灯效已应用并回读确认。");
+        await vm.ApplyLightingProfileAsync(LightingProfileCatalog.BuiltIns[0], CancellationToken.None);
+        Assert.EndsWith("键盘方案已应用并回读。", vm.LightingStatusText, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -6252,6 +6345,48 @@ public sealed partial class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task CoolerNoticeOfOneFailedReadGoesWithTheNextGoodOne()
+    {
+        var controls = new RecordingQuickControlsController { LiquidConnected = true, LiquidCanControl = true };
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.OpenLiquidCoolingAsync(default);
+        Assert.Equal("已连接", vm.HomeLiquidCoolingState);
+        var changed = new List<string?>();
+        vm.PropertyChanged += (_, change) => changed.Add(change.PropertyName);
+
+        controls.LiquidReadFails = true;
+        await vm.RefreshLiquidCoolingStatusAsync(default);
+        Assert.Equal("水冷状态未确认。", vm.DrawerNotice);
+        // Both of these name the connection, so both must say at once that it is not known.
+        Assert.Equal(vm.UiCopy.LiquidCoolingSubtitle, vm.HomeLiquidCoolingState);
+        Assert.StartsWith("状态未知", vm.LiquidCoolingDeviceDetailsText, StringComparison.Ordinal);
+        Assert.Contains(nameof(vm.HomeLiquidCoolingState), changed);
+        Assert.Contains(nameof(vm.LiquidCoolingDeviceDetailsText), changed);
+
+        controls.LiquidReadFails = false;
+        await vm.RefreshLiquidCoolingStatusAsync(default);
+        Assert.Equal("", vm.DrawerNotice);
+        Assert.True(vm.DrawerShowsReadyDot);
+        Assert.Equal("已连接", vm.HomeLiquidCoolingState);
+    }
+
+    [Fact]
+    public async Task HomeCoolerEntry_DoesNotCallALinkNobodyReportedDisconnected()
+    {
+        // The first reply leaves the connection out, while Windows already has the Bluetooth link.
+        var controls = new RecordingQuickControlsController { PartialLiquidReply = true, WindowsLink = () => true };
+        var vm = CreateViewModel(quickControlsController: controls);
+        await vm.OpenLiquidCoolingAsync(default);
+        Assert.Equal("连接状态未确认", vm.LiquidCoolingConnectionStatusText);
+        Assert.Equal(vm.UiCopy.LiquidCoolingSubtitle, vm.HomeLiquidCoolingState);
+
+        controls.PartialLiquidReply = false;
+        controls.LiquidConnected = false;
+        await vm.RefreshLiquidCoolingStatusAsync(default);
+        Assert.Equal("未连接", vm.HomeLiquidCoolingState);
+    }
+
+    [Fact]
     public async Task CoolerStartup_WithWindowsDownAndAutoOff_OffersConnectAndClearsStaleReadings()
     {
         bool windows = false;
@@ -6997,24 +7132,22 @@ public sealed partial class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task DisplayTabsAndRefreshRateApplyUseDetectedControllerState()
+    public async Task RefreshRateApplyUsesDetectedControllerState()
     {
         var display = new RecordingDisplayController(new(
             "DISPLAY1", "内置显示器", 2560, 1600, 240, [60, 240, 300]));
         var viewModel = CreateViewModel(displayController: display);
         await viewModel.OpenDisplayAsync(CancellationToken.None);
 
-        viewModel.SelectDisplaySettingsPage(DisplaySettingsPage.RefreshRate);
         viewModel.SelectedDisplayRefreshRateHz = 300;
         await viewModel.ApplyDisplayRefreshRateAsync(CancellationToken.None);
 
-        Assert.True(viewModel.IsDisplayRefreshRatePage);
         Assert.Equal(300, display.LastAppliedRefreshRateHz);
         Assert.Equal("300 Hz", viewModel.CurrentDisplayRefreshRateText);
     }
 
     [Fact]
-    public async Task UnsupportedOemDisplayPagesAreHiddenAndRefreshRateBecomesTheActivePage()
+    public async Task UnsupportedOemDisplayPartsAreHiddenWhileTheRefreshRateStays()
     {
         var controls = new RecordingQuickControlsController
         {
@@ -7029,8 +7162,7 @@ public sealed partial class MainWindowViewModelTests
         Assert.False(viewModel.SupportsDisplayColorManagement);
         Assert.False(viewModel.SupportsMiniLedLocalDimming);
         Assert.True(viewModel.SupportsDisplayRefreshRate);
-        Assert.Equal(1, viewModel.DisplaySettingsTabCount);
-        Assert.True(viewModel.IsDisplayRefreshRatePage);
+        Assert.True(viewModel.CanChangeDisplayRefreshRate);
         Assert.Equal([60, 240], viewModel.DisplayRefreshRates);
     }
 
@@ -7711,7 +7843,7 @@ public sealed partial class MainWindowViewModelTests
         public bool LegacyRunning { get; init; }
         public TaskCompletionSource CloseStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        /// <summary>Holds a close until set, to see the pill while it exits.</summary>
+        /// <summary>Holds a close until set, to see the row while it exits.</summary>
         public ManualResetEventSlim? CloseGate { get; init; }
 
         public void Start(OfficialFrontendProcess process)

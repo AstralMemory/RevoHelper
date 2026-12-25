@@ -7,14 +7,16 @@ namespace RevoHelper.App.Tests.Monitoring;
 public sealed class PerformanceMonitorPanelViewModelTests
 {
     [Fact]
-    public void Defaults_AreAutomaticSmallAndHaveFiveSizes()
+    public void Defaults_AreAutomaticSmallAndAtTheTopCenter()
     {
         var panel = new PerformanceMonitorPanelViewModel();
         Assert.True(panel.IsAutomatic);
         Assert.False(panel.IsManual);
-        Assert.Equal(new[] { "最小", "小", "中", "大", "最大" }, panel.SizeOptions);
-        Assert.Equal(1, panel.SelectedSizePreset);
+        Assert.Equal(1, panel.Preferences.SizePreset);
+        Assert.Equal(2, panel.SelectedSizeIndex);   // The third of six letters.
+        Assert.False(panel.OnlyInFullScreen);
         Assert.True(panel.IsTopCenter);
+        Assert.Equal("顶部居中", panel.PositionText);
     }
 
     [Fact]
@@ -24,11 +26,12 @@ public sealed class PerformanceMonitorPanelViewModelTests
         var events = 0;
         panel.PreferencesChanged += _ => events++;
         panel.SourceModeChanged += _ => events++;
-        panel.ApplyPreferences(new(Enabled: true, SizePreset: 4, IsPositionLocked: true, IsAutomatic: false));
+        panel.ApplyPreferences(new(Enabled: true, SizePreset: 4, IsPositionLocked: true, IsAutomatic: false, OnlyInFullScreen: true));
         Assert.True(panel.IsEnabled);
-        Assert.Equal(4, panel.SelectedSizePreset);
-        Assert.Contains("🔒", panel.PositionLockText);
+        Assert.Equal(5, panel.SelectedSizeIndex);
+        Assert.True(panel.IsPositionLocked);
         Assert.True(panel.IsManual);
+        Assert.True(panel.OnlyInFullScreen);
         Assert.Equal(0, events);
     }
 
@@ -41,10 +44,17 @@ public sealed class PerformanceMonitorPanelViewModelTests
         panel.SelectPosition(MonitorPositionPreset.BottomRight);
         Assert.Equal(MonitorPositionPreset.BottomRight, captured!.PositionPreset);
         Assert.True(panel.IsBottomRight);
+        Assert.Equal("右下", panel.PositionText);
         panel.IsPositionLocked = true;
         Assert.True(captured.IsPositionLocked);
-        panel.SelectedSizePreset = 0;
-        Assert.Equal(0, captured.SizePreset);
+        panel.SelectedSizeIndex = 0;
+        Assert.Equal(-1, captured.SizePreset);
+        panel.SelectedSizeIndex = -1;   // A list that is being rebuilt reports no selection.
+        Assert.Equal(-1, captured.SizePreset);
+        panel.SelectedSizeIndex = 5;
+        Assert.Equal(4, captured.SizePreset);
+        panel.OnlyInFullScreen = true;
+        Assert.True(captured.OnlyInFullScreen);
     }
 
     [Fact]
@@ -108,6 +118,45 @@ public sealed class PerformanceMonitorPanelViewModelTests
         Assert.DoesNotContain("private document title", panel.StatusText);
     }
 
+    // V1.1.1 S6: "当前：claude" did not say what was current. The line now says that this program's frames are measured,
+    // why it is this one, and what to expect.
+    [Fact]
+    public void SourceLine_SaysWhichProgramIsMeasuredAndWhy()
+    {
+        var panel = new PerformanceMonitorPanelViewModel();
+        void Show(FrameRateStatus status, string? program) => panel.ApplyFrameRateStatus(new(
+            program is null ? null : new(7, DateTimeOffset.UtcNow, program, program), null, DateTimeOffset.UtcNow, status));
+
+        Show(FrameRateStatus.Stopped, null);
+        Assert.Equal("开启小窗后才会测量帧率。", panel.StatusText);
+        Show(FrameRateStatus.WaitingForFrames, "claude");
+        Assert.Equal("正在测量：claude（最近使用的程序）\n没有收到它的画面，FPS 显示“—”；打开游戏后会自动改测游戏。", panel.StatusText);
+        Show(FrameRateStatus.Available, "javaw");
+        Assert.Equal("正在测量：javaw（最近使用的程序）\n显示程序提交的帧率；插帧后的帧数可能不同。", panel.StatusText);
+        Show(FrameRateStatus.NoTarget, null);
+        Assert.Equal("还没有可以测量的程序，FPS 显示“—”；打开游戏后会自动开始。", panel.StatusText);
+
+        panel.ReplacePrograms([new("one", @"C:\Games\one.exe", "one.exe", DateTimeOffset.UtcNow)]);
+        panel.IsManual = true;
+        Show(FrameRateStatus.WaitingForFrames, "one");
+        Assert.Equal("正在测量：one\n没有收到它的画面，FPS 显示“—”。", panel.StatusText);
+    }
+
+    [Fact]
+    public void Problems_AreReported_AndDoNotReplaceTheSourceLine()
+    {
+        var panel = new PerformanceMonitorPanelViewModel();
+        var problems = new List<string>();
+        panel.ProblemReported += problems.Add;
+        var before = panel.StatusText;
+
+        panel.ReportProblem("设置暂未保存：对路径的访问被拒绝。");
+        panel.ReportProblem("");
+
+        Assert.Equal(["设置暂未保存：对路径的访问被拒绝。", ""], problems);
+        Assert.Equal(before, panel.StatusText);
+    }
+
     [Fact]
     public void AddingAndRemoving_OnlyEmitExplicitProgramActions()
     {
@@ -120,5 +169,82 @@ public sealed class PerformanceMonitorPanelViewModelTests
         panel.RemoveSelectedProgram();
         Assert.Equal(@"C:\Games\example.exe", added);
         Assert.Equal("one", removed);
+    }
+
+    [Fact]
+    public void ReadingSwitches_SendTheChoice_AndUntickingEverythingIsReported()
+    {
+        var panel = new PerformanceMonitorPanelViewModel();
+        PerformanceMonitorSettings? captured = null;
+        panel.PreferencesChanged += value => captured = value;
+        Assert.True(panel.ShowsOnePercentLow);
+        Assert.True(panel.ShowsMemoryUsed);
+
+        panel.ShowsCpuUsage = false;
+
+        Assert.False(captured!.Shows(MonitorItem.CpuUsage));
+        Assert.True(captured.Shows(MonitorItem.CpuTemperature));
+        Assert.False(panel.ShowsCpuUsage);
+        Assert.False(panel.HasNoItems);
+
+        foreach (var item in Enum.GetValues<MonitorItem>()) panel.ApplyPreferences(panel.Preferences.WithItem(item, false));
+        Assert.True(panel.HasNoItems);
+    }
+
+    [Fact]
+    public void OnePercentLow_CanBeChosenOnlyWithTheFps_AndKeepsItsTickMeanwhile()
+    {
+        var panel = new PerformanceMonitorPanelViewModel();
+        Assert.True(panel.CanChooseOnePercentLow);
+
+        panel.ShowsFps = false;
+
+        Assert.False(panel.CanChooseOnePercentLow);
+        Assert.True(panel.ShowsOnePercentLow);
+        panel.ShowsFps = true;
+        Assert.True(panel.CanChooseOnePercentLow);
+    }
+
+    [Fact]
+    public void LayoutChoices_AreExclusive_AndUncheckingOneDoesNothing()
+    {
+        var panel = new PerformanceMonitorPanelViewModel();
+        var events = 0;
+        panel.PreferencesChanged += _ => events++;
+        Assert.True(panel.IsHorizontalLayout);
+
+        panel.IsVerticalLayout = true;
+        Assert.Equal(MonitorLayout.Vertical, panel.Preferences.Layout);
+        Assert.False(panel.IsHorizontalLayout);
+        panel.IsHorizontalLayout = false;
+        panel.IsVerticalLayout = true;
+        Assert.Equal(1, events);
+
+        panel.IsTwoRowLayout = true;
+        Assert.True(panel.IsTwoRowLayout);
+        Assert.False(panel.IsVerticalLayout);
+        Assert.Equal(2, events);
+    }
+
+    [Fact]
+    public void PlacePicker_ShowsThePlaceOfTheChosenLayout()
+    {
+        var panel = new PerformanceMonitorPanelViewModel();
+        var notifications = new List<string?>();
+        panel.PropertyChanged += (_, change) => notifications.Add(change.PropertyName);
+        Assert.True(panel.IsTopCenter);
+
+        panel.IsVerticalLayout = true;
+        Assert.True(panel.IsTopLeft);
+        Assert.False(panel.IsTopCenter);
+        Assert.Equal("左上", panel.PositionText);
+        Assert.Contains(nameof(panel.IsTopLeft), notifications);
+
+        panel.SelectPosition(MonitorPositionPreset.BottomRight);
+        Assert.Equal("右下", panel.PositionText);
+        panel.IsTwoRowLayout = true;
+        Assert.Equal("顶部居中", panel.PositionText);
+        panel.IsVerticalLayout = true;
+        Assert.True(panel.IsBottomRight);
     }
 }

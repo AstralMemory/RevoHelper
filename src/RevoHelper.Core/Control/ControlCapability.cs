@@ -19,6 +19,9 @@ public sealed record ControlResult(bool Succeeded, string Reason)
     // What readback could not confirm, with expected and actual values, for diagnostics.
     public string? UnconfirmedDetail { get; init; }
 
+    // Succeeded, but readback did not cover everything that was sent. Reason says what is missing.
+    public bool PartlyConfirmed { get; init; }
+
     // Refused before anything was sent to the hardware: the request changed nothing.
     public bool NoCommandIssued { get; init; }
 

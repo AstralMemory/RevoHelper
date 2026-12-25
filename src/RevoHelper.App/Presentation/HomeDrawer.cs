@@ -17,10 +17,3 @@ public enum HomeDrawer
     PerformanceMonitor,
     Announcements
 }
-
-public enum DisplaySettingsPage
-{
-    ColorCalibration,
-    DisplayFeatures,
-    RefreshRate
-}

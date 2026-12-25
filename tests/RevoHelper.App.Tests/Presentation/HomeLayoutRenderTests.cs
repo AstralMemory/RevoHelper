@@ -162,6 +162,7 @@ public sealed class HomeLayoutRenderTests
         {
             var source = HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle())
                 ?? throw new InvalidOperationException("No hidden window source.");
+            Assert.Equal(RenderMode.SoftwareOnly, source.CompositionTarget!.RenderMode);
             source.RootVisual ??= window;
             for (var waited = 0; !window.IsLoaded && waited < 2000; waited += 20) PumpFor(TimeSpan.FromMilliseconds(20));
             Assert.False(window.IsVisible);

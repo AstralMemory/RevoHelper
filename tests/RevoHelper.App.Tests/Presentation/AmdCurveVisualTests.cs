@@ -56,8 +56,8 @@ public sealed class AmdCurveVisualTests
 
                 Assert.Equal(Visibility.Visible, card.Visibility);
                 Assert.True(card.ActualWidth > 250, $"Card width {card.ActualWidth}.");
-                var hint = Assert.IsType<TextBlock>(window.FindName("PerformanceApplyHint"));
-                Assert.Equal(UiTextCatalog.Translate("其他设置自动应用，AMD 曲线需手动应用", language), hint.Text);
+                var hint = Assert.IsType<TextBlock>(window.FindName("DrawerSubtitleText"));
+                Assert.EndsWith(UiTextCatalog.Translate("除 AMD 曲线外自动应用", language), hint.Text, StringComparison.Ordinal);
                 Assert.Equal(UiTextCatalog.Translate(vm.AmdCurveRiskText, language),
                     Assert.IsType<TextBlock>(window.FindName("AmdCurveRisk")).Text);
                 var notice = Assert.IsType<TextBlock>(window.FindName("AmdCurveNotice"));
@@ -93,7 +93,8 @@ public sealed class AmdCurveVisualTests
                 Assert.Equal(38, toggle.ActualWidth);
                 Assert.Equal(true, toggle.IsChecked);
                 var track = Assert.IsType<Border>(toggle.Template.FindName("Track", toggle));
-                Assert.Equal(Color.FromRgb(0x00, 0xA7, 0xD8), Assert.IsType<SolidColorBrush>(track.Background).Color);
+                Assert.Equal((Color)ColorConverter.ConvertFromString(AppTheme.ColorOf("SettingsAccentBrush", theme)),
+                    Assert.IsType<SolidColorBrush>(track.Background).Color);
                 var surface = Assert.IsType<SolidColorBrush>(card.Background).Color;
                 Assert.Equal(theme == AppTheme.Dark, surface.R + surface.G + surface.B < 3 * 128);
                 var slider = Assert.IsType<Slider>(window.FindName("AmdCurveSlider"));
@@ -139,8 +140,8 @@ public sealed class AmdCurveVisualTests
                     Assert.Equal(Visibility.Collapsed, card.Visibility);
                     Assert.Equal(0, card.ActualHeight);
                     Assert.False(vm.HasAmdCurveNotice);
-                    var hint = Assert.IsType<TextBlock>(window.FindName("PerformanceApplyHint"));
-                    Assert.Equal(UiTextCatalog.Translate("调整后自动应用", language), hint.Text);
+                    var hint = Assert.IsType<TextBlock>(window.FindName("DrawerSubtitleText"));
+                    Assert.EndsWith(UiTextCatalog.Translate("调整后自动应用", language), hint.Text, StringComparison.Ordinal);
                     Flush(viewport);
                 }
                 finally
@@ -175,7 +176,7 @@ public sealed class AmdCurveVisualTests
         window.Content = null;
         var host = new Border { Child = content, DataContext = vm, Background = window.Background };
         host.Resources.MergedDictionaries.Add(window.Resources);
-        var size = new Size(940 * percent / 100d, 550 * percent / 100d);
+        var size = new Size(940 * percent / 100d, WindowScaleGeometry.LogicalHeight * percent / 100d);
         host.Measure(size);
         host.Arrange(new Rect(size));
         Flush(host);

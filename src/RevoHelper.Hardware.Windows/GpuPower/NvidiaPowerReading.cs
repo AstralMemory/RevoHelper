@@ -52,7 +52,7 @@ public sealed record NvidiaPowerReading(
     public static string? SafeFailure(string? failure) => failure switch
     {
         null => null,
-        _ when failure.StartsWith("未找到 nvidia-smi", StringComparison.Ordinal) => "未找到 nvidia-smi（没有 NVIDIA 独显驱动）",
+        _ when failure.StartsWith("无法启动 nvidia-smi", StringComparison.Ordinal) => "无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）",
         _ when failure.StartsWith("nvidia-smi 超时", StringComparison.Ordinal) => "nvidia-smi 超时",
         _ when failure.StartsWith("nvidia-smi 未能启动", StringComparison.Ordinal) => "nvidia-smi 未能启动",
         _ when failure.StartsWith("nvidia-smi 没有输出", StringComparison.Ordinal) => "nvidia-smi 没有输出",

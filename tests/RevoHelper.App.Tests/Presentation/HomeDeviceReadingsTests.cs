@@ -74,14 +74,14 @@ public sealed class HomeDeviceReadingsTests
                     TextBlock Part(string name) => Assert.IsType<TextBlock>(presenter.ContentTemplate.FindName(name, presenter));
                     var device = (DeviceStatus)presenter.Content;
                     var border = Assert.IsType<Border>(presenter.ContentTemplate.FindName("DeviceRowBorder", presenter));
-                    var inside = new Rect(1, 1, border.ActualWidth - 2, border.ActualHeight - 2);
+                    var inside = new Rect(0, 1, border.ActualWidth, border.ActualHeight - 1);
                     // Each row with a voltage reading shows it; only the processor has a second clock, its E cores.
                     Assert.Equal(device.Kind is not DeviceKind.IntegratedGpu, Part("VoltageValue").Visibility == Visibility.Visible);
                     Assert.Equal(device.Kind is DeviceKind.Cpu, Part("FrequencySecondValue").Visibility == Visibility.Visible);
                     // Only a processor's tooltip talks about requested voltage.
                     Assert.Equal(device.Kind is DeviceKind.Cpu, Assert.IsType<string>(Part("VoltageValue").ToolTip).Contains("VID"));
 
-                    var tops = new Dictionary<string, double>();
+                    var lines = new Dictionary<string, double>();
                     foreach (var name in new[] { "UsageValue", "TemperatureValue", "PowerValue", "FrequencyValue", "VoltageValue", "FrequencySecondValue" })
                     {
                         var text = Part(name);
@@ -94,15 +94,19 @@ public sealed class HomeDeviceReadingsTests
                         Assert.True(text.ActualWidth + 0.5 >= text.DesiredSize.Width, $"{name} '{text.Text}' is squeezed in {language}.");
                         Assert.True(inGrid.Left >= left - 0.5 && inGrid.Right <= left + grid.ColumnDefinitions[column].ActualWidth + 0.5,
                             $"{name} '{text.Text}' leaves its column in {language}.");
-                        // The rounded border has 4 of padding; half a unit of the line box may reach into it.
+                        // Below the line that separates the row from the one above it.
                         var inRow = text.TransformToAncestor(border).TransformBounds(new Rect(text.RenderSize));
                         Assert.True(inside.Contains(inRow), $"{name} leaves row {index} in {language}: {inRow}.");
-                        tops[name] = inRow.Top;
+                        lines[name] = inRow.Top + text.BaselineOffset;
                     }
 
-                    Assert.Equal(tops["UsageValue"], tops["PowerValue"], 1);
-                    Assert.Equal(tops["TemperatureValue"], tops["PowerValue"], 1);
-                    if (device.Kind is DeviceKind.Cpu) Assert.Equal(tops["VoltageValue"], tops["FrequencySecondValue"], 1);
+                    // Readings that have something below them stand on one line, and what is below them on another. A power
+                    // or clock without anything below it stands in the middle of the row instead.
+                    Assert.Equal(lines["UsageValue"], lines["TemperatureValue"], 1);
+                    if (device.Kind is not DeviceKind.IntegratedGpu) Assert.Equal(lines["UsageValue"], lines["PowerValue"], 1);
+                    if (device.Kind is not DeviceKind.Cpu) continue;
+                    Assert.Equal(lines["UsageValue"], lines["FrequencyValue"], 1);
+                    Assert.InRange(Math.Abs(lines["VoltageValue"] - lines["FrequencySecondValue"]), 0, 1);
                 }
             }
             finally { window.Close(); }

@@ -49,6 +49,49 @@ public sealed class WindowsFrameRateSourceTests
         Assert.Equal(new byte[] { (byte)'M', (byte)'Z' }, prefix);
     }
 
+    [Theory]
+    [InlineData("missing")]
+    [InlineData("changed")]
+    [InlineData("longer")]
+    [InlineData("intact")]
+    public async Task Collector_IsTheBundledOneAndStaysSoWhileItIsHeld(string found)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "RevoHelper.tests." + Guid.NewGuid().ToString("N"));
+        var cache = Path.Combine(folder, "cache");
+        var collector = Path.Combine(cache, PresentMonExecutable.FileName);
+        var other = Path.Combine(folder, "other.exe");
+        try
+        {
+            using var bundled = new MemoryStream();
+            await using (var resource = typeof(PresentMonExecutable).Assembly.GetManifestResourceStream(PresentMonExecutable.ResourceName)!)
+                await resource.CopyToAsync(bundled);
+            var expected = bundled.ToArray();
+            Directory.CreateDirectory(cache);
+            await File.WriteAllBytesAsync(other, [1, 2, 3]);
+            if (found != "missing")
+                await File.WriteAllBytesAsync(collector, found switch
+                {
+                    "changed" => [.. expected[..^1], (byte)(expected[^1] ^ 1)],
+                    "longer" => [.. expected, 0],
+                    _ => expected
+                });
+
+            await using (var held = await PresentMonExecutable.OpenVerifiedAsync(cache))
+            {
+                Assert.Equal(collector, held.Name);
+                Assert.Equal(expected, await File.ReadAllBytesAsync(collector));
+                // From the comparison to the end of the capture nobody can put another program in its place.
+                Assert.ThrowsAny<IOException>(() => File.WriteAllBytes(collector, [1]));
+                Assert.NotNull(Record.Exception(() => File.Move(other, collector, overwrite: true)));
+                Assert.NotNull(Record.Exception(() => File.Move(collector, collector + ".moved")));
+                Assert.NotNull(Record.Exception(() => Directory.Move(cache, cache + ".moved")));
+                Assert.Equal(expected, await File.ReadAllBytesAsync(collector));
+            }
+            Assert.Equal([collector], Directory.GetFiles(cache));
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     private sealed class FakeTargets : IProcessTargetProvider
     {
         public ProcessTarget? GetForegroundTarget() => null;

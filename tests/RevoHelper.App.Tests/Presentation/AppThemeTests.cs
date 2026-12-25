@@ -21,136 +21,100 @@ public sealed class AppThemeTests
         Assert.Equal(expected, AppTheme.Normalize(value));
 
     [Fact]
-    public void PaletteSwitch_ChangesOnlyNeutralResourcesAndIsReversible()
+    public void PaletteSwitch_ChangesEveryColorOfTheWindowAndIsReversible()
     {
         RunOnSta(() =>
         {
             var resources = new ResourceDictionary();
-            var accent = new SolidColorBrush(Color.FromRgb(22, 119, 255));
-            var pastel = new SolidColorBrush(Color.FromRgb(221, 248, 232));
-            resources["CpuBrush"] = accent;
-            resources["OfficeCardBrush"] = pastel;
-
             AppTheme.Apply(resources, AppTheme.Light);
-            var lightSurface = ReadColor(resources, "SurfaceBrush");
-            var lightText = ReadColor(resources, "TextBrush");
-            Assert.Equal(Colors.White, lightSurface);
-            Assert.True(Contrast(lightText, lightSurface) >= 7);
-            Assert.True(Contrast(ReadColor(resources, "DangerTextBrush"), ReadColor(resources, "DangerSurfaceBrush")) >= 4.5);
+            var light = resources.Keys.OfType<string>().ToDictionary(key => key, key => ReadColor(resources, key));
+            Assert.Equal(Colors.White, light["SurfaceBrush"]);
 
             AppTheme.Apply(resources, AppTheme.Dark);
-            Assert.NotEqual(lightSurface, ReadColor(resources, "SurfaceBrush"));
-            Assert.True(Contrast(ReadColor(resources, "TextBrush"), ReadColor(resources, "SurfaceBrush")) >= 7);
-            Assert.True(Contrast(ReadColor(resources, "MutedBrush"), ReadColor(resources, "RaisedBrush")) >= 4.5);
-            Assert.True(Contrast(ReadColor(resources, "ChartAxisBrush"), ReadColor(resources, "ChartSurfaceBrush")) >= 4.5);
-            Assert.True(Contrast(ReadColor(resources, "AccentSurfaceTextBrush"), pastel.Color) >= 7);
-            Assert.True(Contrast(ReadColor(resources, "DangerTextBrush"), ReadColor(resources, "DangerSurfaceBrush")) >= 4.5);
-            Assert.Same(accent, resources["CpuBrush"]);
-            Assert.Same(pastel, resources["OfficeCardBrush"]);
+            // Nothing keeps its light color on the dark window, tinted areas included.
+            Assert.All(light, pair => Assert.NotEqual(pair.Value, ReadColor(resources, pair.Key)));
             Assert.Same(resources["TextBrush"], resources[SystemColors.WindowTextBrushKey]);
 
             AppTheme.Apply(resources, AppTheme.Light);
-            Assert.Equal(lightSurface, ReadColor(resources, "SurfaceBrush"));
-            Assert.Equal(lightText, ReadColor(resources, "TextBrush"));
-            Assert.Same(accent, resources["CpuBrush"]);
-            Assert.Same(pastel, resources["OfficeCardBrush"]);
+            Assert.All(light, pair => Assert.Equal(pair.Value, ReadColor(resources, pair.Key)));
         });
     }
 
-    // Snapshot 9: the user asked for lighter mode subtitles. Both themes use the grey that
-    // MainWindow.xaml declares for them, since the mode cards stay pastel in either theme.
-    [Fact]
-    public void ModeSubtitles_UseTheLighterDeclaredGreyInBothThemes()
+    [Theory]
+    [InlineData(AppTheme.Light)]
+    [InlineData(AppTheme.Dark)]
+    public void Colors_AreReadableInBothThemes(string theme)
     {
         RunOnSta(() =>
         {
             var resources = new ResourceDictionary();
-            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            AppTheme.Apply(resources, theme);
+            void Differs(string first, string second, double least) =>
+                Assert.True(Contrast(ReadColor(resources, first), ReadColor(resources, second)) >= least,
+                    $"{first} on {second} in the {theme} theme: {Contrast(ReadColor(resources, first), ReadColor(resources, second)):0.00}");
+
+            foreach (var area in new[] { "SurfaceBrush", "OfficeCardBrush", "BalancedCardBrush", "TurboCardBrush", "CustomCardBrush", "TipBrush" })
+                Differs("TextBrush", area, 7);
+            foreach (var kind in new[] { "Accent", "Note", "Good", "Danger" })
+                Differs($"{kind}TextBrush", kind == "Accent" ? "AccentSoftBrush" : $"{kind}SurfaceBrush", 4.5);
+            // A switch that is on, a chosen option and a filled slider can be told from what is around them.
+            Differs("SettingsAccentBrush", "SurfaceBrush", 3);
+            Differs("AccentBrush", "SurfaceBrush", 3);
+            Differs("OnAccentBrush", "AccentBrush", 3);
+            if (theme == AppTheme.Dark)
             {
-                AppTheme.Apply(resources, theme);
-                Assert.Equal(Color.FromRgb(0x85, 0x92, 0xA5), ReadColor(resources, "ProfileDescriptionBrush"));
+                Differs("MutedBrush", "RaisedBrush", 4.5);
+                Differs("ChartAxisBrush", "ChartSurfaceBrush", 4.5);
             }
         });
     }
 
-    // The selected mode card was hard to spot in dark mode. Its edge must stand out against every pastel
-    // fill in both themes, and in dark mode its ring against the window; light mode shows no ring.
+    // Snapshot 9 of V1.0.8: the user asked for mode subtitles lighter than other notes.
     [Fact]
-    public void SelectedModeCard_StandsOutAgainstItsPastelFillAndTheDarkWindow()
+    public void ModeSubtitles_KeepTheLighterGreyTheUserAskedFor()
     {
         RunOnSta(() =>
         {
             var resources = new ResourceDictionary();
-            var pastels = new[] { "#DDF8E8", "#DCEEFF", "#EEDCFF", "#FFF0D8" }
-                .Select(value => (Color)ColorConverter.ConvertFromString(value)).ToArray();
-            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
-            {
-                AppTheme.Apply(resources, theme);
-                var edge = ReadColor(resources, "ProfileSelectedBorderBrush");
-                Assert.All(pastels, pastel => Assert.True(Contrast(edge, pastel) >= 3));
-            }
-
             AppTheme.Apply(resources, AppTheme.Light);
-            Assert.Equal(0, ReadColor(resources, "ProfileSelectedRingBrush").A);
+            Assert.Equal(Color.FromRgb(0x85, 0x92, 0xA5), ReadColor(resources, "ProfileDescriptionBrush"));
             AppTheme.Apply(resources, AppTheme.Dark);
-            var ring = ReadColor(resources, "ProfileSelectedRingBrush");
-            Assert.Equal(255, ring.A);
-            Assert.True(Contrast(ring, ReadColor(resources, "SurfaceBrush")) >= 3);
-            Assert.True(Contrast(ring, ReadColor(resources, "RaisedBrush")) >= 3);
+            Assert.Equal(Color.FromRgb(0xA3, 0xB2, 0xC8), ReadColor(resources, "ProfileDescriptionBrush"));
         });
     }
 
+    // The current mode has an outline in its own color and a check on a disc of that color: the outline must stand out
+    // against the window, and the check against its disc.
     [Fact]
-    public void NeutralAliases_PreserveExactLightColorsAndNeverIncludeColoredSurfaces()
+    public void CurrentModeCard_OutlineAndCheckStandOutInBothThemes()
     {
         RunOnSta(() =>
         {
             var resources = new ResourceDictionary();
-            AppTheme.Apply(resources, AppTheme.Light);
-            foreach (var pair in AppTheme.NeutralBrushKeys)
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
             {
-                Assert.Equal((Color)ColorConverter.ConvertFromString(pair.Key), ReadColor(resources, pair.Value));
+                AppTheme.Apply(resources, theme);
+                foreach (var mode in new[] { "Office", "Balanced", "Turbo", "Custom" })
+                {
+                    var line = ReadColor(resources, $"{mode}LineBrush");
+                    Assert.True(Contrast(line, ReadColor(resources, "SurfaceBrush")) >= 3, $"{mode} outline, {theme}");
+                    Assert.True(Contrast(ReadColor(resources, "OnAccentBrush"), line) >= 3, $"{mode} check, {theme}");
+                }
             }
-
-            Assert.DoesNotContain("#DDF8E8", AppTheme.NeutralBrushKeys.Keys);
-            Assert.DoesNotContain("#DCEEFF", AppTheme.NeutralBrushKeys.Keys);
-            Assert.DoesNotContain("#EEDCFF", AppTheme.NeutralBrushKeys.Keys);
-            Assert.DoesNotContain("#FFF0D8", AppTheme.NeutralBrushKeys.Keys);
-            Assert.DoesNotContain("#FFFFFF00", AppTheme.NeutralBrushKeys.Keys);
         });
     }
 
     [Fact]
-    public void AccentSurfaces_ShareFrozenBrushesAndRestoreEachElementsResources()
+    public void ColorOf_GivesTheSameColorsForBindings()
     {
-        SolidColorBrush? firstSurface = null;
         RunOnSta(() =>
         {
-            var card = new Border();
-            var original = new SolidColorBrush(Color.FromArgb(100, 10, 20, 30));
-            card.Resources["SurfaceBrush"] = original;
-            card.Resources["OwnBrush"] = original;
-
-            ThemeScope.SetAccentSurface(card, true);
-            firstSurface = Assert.IsType<SolidColorBrush>(card.Resources["SurfaceBrush"]);
-            Assert.True(firstSurface.IsFrozen);
-            Assert.Equal(Colors.White, firstSurface.Color);
-            Assert.Equal(Color.FromRgb(0x17, 0x20, 0x2D), ReadColor(card.Resources, "TextBrush"));
-            Assert.Same(card.Resources["MutedBrush"], card.Resources[AppTheme.NeutralBrushKeys["#718095"]]);
-            Assert.Equal(Color.FromRgb(0xD7, 0xE0, 0xEB), ReadColor(card.Resources, AppTheme.NeutralBrushKeys["#D7E0EB"]));
-
-            ThemeScope.SetAccentSurface(card, false);
-            Assert.Equal(2, card.Resources.Count);
-            Assert.Same(original, card.Resources["SurfaceBrush"]);
-            Assert.Same(original, card.Resources["OwnBrush"]);
-        });
-        RunOnSta(() =>
-        {
-            var otherCard = new Border();
-            ThemeScope.SetAccentSurface(otherCard, true);
-            Assert.Same(firstSurface, otherCard.Resources["SurfaceBrush"]);
-            ThemeScope.SetAccentSurface(otherCard, false);
-            Assert.Empty(otherCard.Resources.Keys);
+            var resources = new ResourceDictionary();
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            {
+                AppTheme.Apply(resources, theme);
+                Assert.Equal(ReadColor(resources, "TurboLineBrush"), (Color)ColorConverter.ConvertFromString(AppTheme.ColorOf("TurboLineBrush", theme)));
+            }
         });
     }
 

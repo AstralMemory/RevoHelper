@@ -381,11 +381,7 @@ internal sealed class HoldWorkerProcess : IHoldWorker
         // Everything about the start is settled before any event or file is touched.
         ProcessStartInfo info;
         using (var self = Process.GetCurrentProcess())
-        {
-            var culture = System.Globalization.CultureInfo.InvariantCulture;
-            info = RunningExecutable.StartInfo(executable, [HoldChargeHost.Mode, limit.ToString(culture),
-                self.Id.ToString(culture), self.StartTime.ToUniversalTime().Ticks.ToString(culture)]);
-        }
+            info = HoldChargeHost.StartInfo(executable, limit, self.Id, self.StartTime.ToUniversalTime().Ticks);
         stop = new(false, EventResetMode.ManualReset, HoldChargeHost.StopName);
         stop.Reset();
         shutdown = new(false, EventResetMode.ManualReset, HoldChargeHost.ShutdownName);

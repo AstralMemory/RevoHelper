@@ -94,7 +94,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool isFanIndependentOutputEnabled = true;
     private bool isFanTransitionSensitivityEnabled = true;
     private int fanTransitionSensitivity = 18;
-    private string fanStatusText = "等待读取官方风扇表";
     private int selectedCustomProfileIndex = 1;
     private ProcessorBoostMode selectedProcessorBoostMode = ProcessorBoostMode.Aggressive;
     private string? livePerformanceReadbackText;
@@ -120,8 +119,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private LocalizedUiCopy localizedUiCopy;
     private GpuOutputMode selectedGpuOutputMode = GpuOutputMode.Hybrid;
     private GpuOutputModeState? gpuOutputState;
+    // Set by the first switch made here: until the restart the mode from before it stays in effect (null when unknown).
+    private bool gpuOutputSwitched;
+    private GpuOutputMode? gpuOutputModeInEffect;
     private bool isApplyingGpuOutputMode;
-    private string gpuOutputStatusText = "等待读取当前显卡输出模式";
     private bool isProcessorFrequencyLimitEnabled;
     // Null is "不限".
     private int? selectedMaximumProcessorFrequencyMhz;
@@ -163,8 +164,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private int lightingSpeed = 2;
     private int lightingSleepSeconds = 120;
     private bool isReadingLighting;
-    private string lightingStatusText = "等待读取灯光设备能力。";
-    private string keyboardControlsStatusText = "等待读取官方按键与背光状态。";
     private bool isLiquidCoolingConnected;
     private LiquidCoolingFanMode selectedLiquidCoolingFanMode = LiquidCoolingFanMode.Balanced;
     private LiquidCoolingPumpMode selectedLiquidCoolingPumpMode = LiquidCoolingPumpMode.Balanced;
@@ -177,7 +176,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool? liquidCoolingMeterNormal;
     private bool isLiquidCoolingBusy;
     private bool isRefreshingLiquidCoolingStatus;
-    private string liquidCoolingStatusText = "等待读取官方水冷状态。";
     private BatteryProtectionMode selectedBatteryProtectionMode = BatteryProtectionMode.Balanced;
     private int? batteryPercent;
     private bool isUsbChargingWhileOffEnabled;
@@ -188,10 +186,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private int selectedDeepSleepMinutes = 30;
     private int batteryChargeLimitPercent = 80;
     private bool supportsBatteryChargeLimit;
-    private string batteryStatusText = "等待读取官方电池保护状态。";
     private DisplayColorMode selectedDisplayColorMode = DisplayColorMode.Default;
-    private string displayColorStatusText = "选择色彩模式后会调用官方校准接口。";
-    private DisplaySettingsPage selectedDisplaySettingsPage;
     private bool isDisplayColorManagementEnabled;
     private bool supportsDisplayColorManagement;
     private bool isMiniLedLocalDimmingEnabled;
@@ -212,7 +207,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private int customGpuCoreOffsetMhz;
     private int customGpuMemoryOffsetMhz;
     private bool isApplyingCustomPerformance;
-    private string customPerformanceStatusText = "打开性能调整后读取当前 OEM 模式的高级参数。";
     private bool isFanBoostSupported;
     private bool isFanBoostEnabled;
     private bool isFanBoostBusy;
@@ -221,7 +215,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private bool isShutdownScheduled;
     private bool isShutdownBusy;
     private DateTimeOffset? shutdownDueAt;
-    private string shutdownStatusText = "选择时长后由 Windows 设置关机提醒。";
+    private string shutdownStatusText = "";
 
     public MainWindowViewModel(HomeDashboard dashboard)
         : this(dashboard, new(), NullSettingsStore.Instance, NullStartupRegistration.Instance)
@@ -260,8 +254,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         Func<SystemStatusSnapshot>? systemStatusReader = null,
         Func<long>? clickClock = null,
         Func<MachineIdentity, IAmdCurveControl>? amdCurveFactory = null,
-        IAmdCurveSessionLog? amdCurveSession = null)
+        IAmdCurveSessionLog? amdCurveSession = null,
+        Func<TimeSpan>? sinceLastInput = null,
+        Func<bool>? isScreenFilled = null)
     {
+        this.sinceLastInput = sinceLastInput ?? UserInput.SinceLast;
+        var screen = FullScreenWatch.OnWindows();
+        this.isScreenFilled = isScreenFilled ?? (() => screen.IsFullScreen(IntPtr.Zero) == true);
         this.clickClock = clickClock ?? (() => Environment.TickCount64);
         this.amdCurveFactory = amdCurveFactory;
         this.amdCurveSession = amdCurveSession;
@@ -274,12 +273,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         this.diagnosticReport = diagnosticReport;
         this.processorCoreClasses = processorCoreClasses;
         Experiments = experiments ?? new();
+        Monitor.ProblemReported += text => ShowStatus(HomeDrawer.PerformanceMonitor, text,
+            text.Length > 0 ? PageStatusKind.Attention : PageStatusKind.Ready);
         Dashboard = dashboard;
         deviceSampleTimes.Clear();
         Devices = new ObservableCollection<DeviceStatus>(dashboard.Devices);
         FanPoints = [];
         ConflictServices = [];
         LiquidCoolingDevices = [];
+        LiquidCoolingDevices.CollectionChanged += (_, _) => OnPropertyChanged(nameof(HasSeveralLiquidCoolingDevices));
         DisplayRefreshRates = [];
         LightingEffectOptions = [];
         var uiLanguageCode = LocalizedUiCopy.NormalizeLanguageCode(settings.UiLanguageCode);
@@ -326,6 +328,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         LoadSavedPerformanceProfiles(settings);
         SwitchFrequencyDraftForCurrentProfile();
         RefreshAmdCurveCard();
+        Experiments.Charge.PropertyChanged += (_, _) => OnPropertyChanged(nameof(HomeBatteryState));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -593,12 +596,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool IsFanApplyEnabled => CanEditFanSettings && IsFanCurveValid;
 
     public string FanEditingAvailabilityText => IsCustomProfileSelected
-        ? "调整后会自动应用；温度越高，风扇转速应越高。"
-        : "官方的预设通常无法调整风扇曲线，所以仅作参考。";
-
-    public string FanCurveModeHeading => IsCustomProfileSelected
-        ? "自定义风扇曲线"
-        : "风扇曲线参考";
+        ? "拖动圆点或直接改数值，松手后自动应用。温度越高，转速应越高；虚线是现在的温度。"
+        : "官方预设的曲线通常不能调整，这里仅供参考；切换到自定义模式后可以修改。";
 
     public double FanCurveSurfaceOpacity => IsCustomProfileSelected ? 1d : 0.55d;
 
@@ -646,17 +645,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public string FanTransitionSensitivityText => $"{FanTransitionSensitivity} ms/0.5%";
 
-    public string FanStatusText
-    {
-        get => fanStatusText;
-        private set
-        {
-            if (fanStatusText == value) return;
-            fanStatusText = value;
-            OnPropertyChanged();
-        }
-    }
-
     public string MachineName => Dashboard.Identity.ProductName;
 
     public bool CanUseOfficeMode => CanAttemptPlatformMode(PlatformMode.Office);
@@ -681,7 +669,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         foreach (var property in new[] { nameof(ShowOfficeMode), nameof(ShowBalancedMode),
             nameof(ShowTurboMode), nameof(ShowTurboStrategies), nameof(TurboModeDescription), nameof(ShowCustomMode), nameof(HasTwoPresetModes), nameof(PresetRowSpan),
             nameof(OfficeModeTitle), nameof(BalancedModeTitle), nameof(OfficeModeDescription),
-            nameof(BalancedModeDescription), nameof(CurrentFanProfileLabel) }) OnPropertyChanged(property);
+            nameof(BalancedModeDescription), nameof(CurrentFanProfileLabel), nameof(DrawerSubtitle) }) OnPropertyChanged(property);
         NotifyCapabilityReasons();
     }
     public bool CanUseBalancedMode => CanAttemptPlatformMode(PlatformMode.Balanced);
@@ -841,7 +829,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool IsPlatformSwitchPending => isApplyingPlatformMode &&
         Volatile.Read(ref platformCommandRevision) == Volatile.Read(ref platformRequestRevision);
 
-    public string ReleaseVersionText => "V1.1.0";
+    public string ReleaseVersionText => "V1.1.1";
 
     public string ReleaseBadgeText => ReleaseVersionText.Replace("Snapshot ", "S", StringComparison.Ordinal);
 
@@ -875,7 +863,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             RefreshUpdatePresentation();
             RefreshModePresentation();
             OnPropertyChanged(nameof(DrawerTitle));
-            OnPropertyChanged(nameof(DrawerDescription));
+            NotifyPageHeader();
+            NotifyHomeTiles();
             OnPropertyChanged(nameof(AppVersionText));
             OnPropertyChanged(nameof(ProcessorFrequencyLimitEditorText));
         }
@@ -896,13 +885,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (normalized == SelectedUiThemeCode) return;
             if (!TrySaveSettings(applicationSettings with { UiThemeCode = normalized })) return;
             OnPropertyChanged();
+            NotifyModeColors();
         }
     }
 
     public bool IsWinKeyEnabled
     {
         get => isWinKeyEnabled;
-        private set { if (isWinKeyEnabled == value) return; isWinKeyEnabled = value; OnPropertyChanged(); }
+        private set { if (isWinKeyEnabled == value) return; isWinKeyEnabled = value; OnPropertyChanged(); OnPropertyChanged(nameof(HomeKeyboardState)); }
     }
 
     public bool IsFnKeyEnabled
@@ -952,18 +942,19 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool SupportsTouchpadToggle { get; private set; }
     public bool SupportsWebcamToggle { get; private set; }
     public bool SupportsCopilotKeyToggle { get; private set; }
+    public bool SupportsAnySystemToggle => SupportsWifiToggle || SupportsBluetoothToggle || SupportsTouchpadToggle || SupportsWebcamToggle;
 
-
-    public string KeyboardControlsStatusText
-    {
-        get => keyboardControlsStatusText;
-        private set { if (keyboardControlsStatusText == value) return; keyboardControlsStatusText = value; OnPropertyChanged(); }
-    }
 
     public bool IsLiquidCoolingConnected
     {
         get => isLiquidCoolingConnected;
-        private set { if (isLiquidCoolingConnected == value) return; isLiquidCoolingConnected = value; OnPropertyChanged(); }
+        private set
+        {
+            if (isLiquidCoolingConnected == value) return;
+            isLiquidCoolingConnected = value;
+            OnPropertyChanged();
+            if (ActiveDrawer == HomeDrawer.LiquidCooling) NotifyPageHeader();
+        }
     }
 
     public LiquidCoolingFanMode SelectedLiquidCoolingFanMode
@@ -973,13 +964,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             if (selectedLiquidCoolingFanMode == value) return;
             selectedLiquidCoolingFanMode = value;
-            SynchronizeLiquidCoolingManualReadback(value);
             OnPropertyChanged();
-            OnPropertyChanged(nameof(IsLiquidCoolingQuieterStrategy));
-            OnPropertyChanged(nameof(IsLiquidCoolingQuietStrategy));
-            OnPropertyChanged(nameof(IsLiquidCoolingBalancedStrategy));
-            OnPropertyChanged(nameof(IsLiquidCoolingMaximumStrategy));
-            OnPropertyChanged(nameof(IsLiquidCoolingSmartStrategy));
+            NotifyLiquidCoolingStrategy();
         }
     }
 
@@ -988,14 +974,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         get => selectedLiquidCoolingPumpMode;
         set { if (selectedLiquidCoolingPumpMode == value) return; selectedLiquidCoolingPumpMode = value; OnPropertyChanged(); }
     }
-
-    public string LiquidCoolingStatusText
-    {
-        get => liquidCoolingStatusText;
-        private set { if (liquidCoolingStatusText == value) return; liquidCoolingStatusText = value; OnPropertyChanged(); }
-    }
-
-
 
     public string LiquidCoolingFanStatusText => liquidCoolingReadUnavailable || liquidCoolingGcuConnected is null
         ? "状态未知"
@@ -1042,15 +1020,21 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             selectedLiquidCoolingDeviceId = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(LiquidCoolingDeviceDisplayName));
+            OnPropertyChanged(nameof(LiquidCoolingDeviceDetailsText));
             RefreshLiquidCoolingActions();
         }
     }
 
-    public string LiquidCoolingDeviceDisplayName => SelectedLiquidCoolingDeviceId ?? "等待蓝牙设备扫描";
+    public string LiquidCoolingDeviceDisplayName => LiquidCoolerName.For(SelectedLiquidCoolingDeviceId) ?? "还没有水冷设备";
 
-    public string LiquidCoolingDeviceDetailsText => string.IsNullOrWhiteSpace(liquidCoolingFirmwareVersion)
-        ? "由机械革命 GCU 扫描并识别兼容蓝牙水冷"
-        : $"固件：{liquidCoolingFirmwareVersion} · 仪表{(liquidCoolingMeterNormal == false ? "异常" : "正常")}";
+    /// <summary>With one cooler there is nothing to choose; the picker shows only when a scan found more.</summary>
+    public bool HasSeveralLiquidCoolingDevices => LiquidCoolingDevices.Count > 1;
+
+    public string LiquidCoolingDeviceDetailsText => string.IsNullOrWhiteSpace(SelectedLiquidCoolingDeviceId)
+        ? "接通水冷箱电源并靠近电脑，然后点扫描"
+        : string.IsNullOrWhiteSpace(liquidCoolingFirmwareVersion)
+            ? LiquidCoolingConnectionStatusText
+            : $"{LiquidCoolingConnectionStatusText} · 固件 {liquidCoolingFirmwareVersion} · 仪表{(liquidCoolingMeterNormal == false ? "异常" : "正常")}";
 
     public bool IsLiquidCoolingBusy
     {
@@ -1074,12 +1058,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsLiquidCoolingPrimingNoticeVisible));
             OnPropertyChanged(nameof(LiquidCoolingPrimingButtonText));
+            OnPropertyChanged(nameof(HomeLiquidCoolingState));
             RefreshLiquidCoolingActions();
         }
     }
 
     public bool IsLiquidCoolingPrimingNoticeVisible => IsLiquidCoolingPriming;
-    public string LiquidCoolingPrimingButtonText => IsLiquidCoolingPriming ? "注水进行中" : "注水模式";
+    public string LiquidCoolingPrimingButtonText => IsLiquidCoolingPriming ? "进行中" : "开始";
 
     public bool CanScanLiquidCooling => !IsLiquidCoolingBusy && !IsLiquidCoolingPriming;
     public bool CanConnectLiquidCooling => !IsLiquidCoolingBusy && !liquidCoolingReadUnavailable &&
@@ -1101,9 +1086,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             else if (!liquidCoolingManuallyDisconnected) liquidCoolingStartupAutoConnectSuppressed = false;
 
             OnPropertyChanged();
-            LiquidCoolingStatusText = value
+            ShowStatus(HomeDrawer.LiquidCooling, value
                 ? "已启用水冷自动连接；登录与睡眠唤醒后会尝试连接上次设备。"
-                : "已关闭水冷自动连接；仍可在本页手动连接。";
+                : "已关闭水冷自动连接；仍可在本页手动连接。", PageStatusKind.Done);
         }
     }
 
@@ -1135,12 +1120,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     {
         get => batteryPercent;
         private set { if (batteryPercent == value) return; batteryPercent = value; OnPropertyChanged(); }
-    }
-
-    public string BatteryStatusText
-    {
-        get => batteryStatusText;
-        private set { if (batteryStatusText == value) return; batteryStatusText = value; OnPropertyChanged(); }
     }
 
     public bool IsUsbChargingWhileOffEnabled
@@ -1196,6 +1175,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool SupportsUsbChargingWhileOff { get; private set; }
     public bool SupportsHighPerformancePowerMode { get; private set; }
     public bool SupportsDeepSleep { get; private set; }
+    public bool SupportsAnyPowerSetting => SupportsUsbChargingWhileOff || SupportsAcAutoBoot || SupportsHighPerformancePowerMode || SupportsDeepSleep;
 
     public DisplayColorMode SelectedDisplayColorMode
     {
@@ -1217,30 +1197,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool IsDisplayColorP3 => SelectedDisplayColorMode is DisplayColorMode.P3;
     public bool IsDisplayColorAdobeRgb => SelectedDisplayColorMode is DisplayColorMode.AdobeRgb;
 
-    public string DisplayColorStatusText
-    {
-        get => displayColorStatusText;
-        private set { if (displayColorStatusText == value) return; displayColorStatusText = value; OnPropertyChanged(); }
-    }
-
-    public DisplaySettingsPage SelectedDisplaySettingsPage
-    {
-        get => selectedDisplaySettingsPage;
-        private set
-        {
-            if (selectedDisplaySettingsPage == value) return;
-            selectedDisplaySettingsPage = value;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(IsDisplayColorCalibrationPage));
-            OnPropertyChanged(nameof(IsDisplayFeaturePage));
-            OnPropertyChanged(nameof(IsDisplayRefreshRatePage));
-        }
-    }
-
-    public bool IsDisplayColorCalibrationPage => SelectedDisplaySettingsPage is DisplaySettingsPage.ColorCalibration;
-    public bool IsDisplayFeaturePage => SelectedDisplaySettingsPage is DisplaySettingsPage.DisplayFeatures;
-    public bool IsDisplayRefreshRatePage => SelectedDisplaySettingsPage is DisplaySettingsPage.RefreshRate;
-
     public bool IsDisplayColorManagementEnabled
     {
         get => isDisplayColorManagementEnabled;
@@ -1255,7 +1211,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (supportsDisplayColorManagement == value) return;
             supportsDisplayColorManagement = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(DisplaySettingsTabCount));
         }
     }
 
@@ -1273,16 +1228,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (supportsMiniLedLocalDimming == value) return;
             supportsMiniLedLocalDimming = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(DisplaySettingsTabCount));
         }
     }
 
     public bool SupportsDisplayRefreshRate => DisplayRefreshRates.Count > 0;
-
-    public int DisplaySettingsTabCount => Math.Max(1,
-        (SupportsDisplayColorManagement ? 1 : 0) +
-        (SupportsMiniLedLocalDimming ? 1 : 0) +
-        (SupportsDisplayRefreshRate ? 1 : 0));
 
     public string DisplayName
     {
@@ -1293,7 +1242,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public string DisplayResolutionText
     {
         get => displayResolutionText;
-        private set { if (displayResolutionText == value) return; displayResolutionText = value; OnPropertyChanged(); }
+        private set { if (displayResolutionText == value) return; displayResolutionText = value; OnPropertyChanged(); NotifyPageHeaderIfOpen(HomeDrawer.DisplayColor); }
     }
 
     public int CurrentDisplayRefreshRateHz
@@ -1305,6 +1254,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             currentDisplayRefreshRateHz = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(CurrentDisplayRefreshRateText));
+            OnPropertyChanged(nameof(HomeDisplayState));
+            NotifyPageHeaderIfOpen(HomeDrawer.DisplayColor);
         }
     }
 
@@ -1333,11 +1284,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             isDisplayBusy = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(CanApplyDisplayRefreshRate));
+            OnPropertyChanged(nameof(CanChangeDisplayRefreshRate));
         }
     }
 
     public bool CanApplyDisplayRefreshRate => !IsDisplayBusy && displayController is not null &&
         DisplayRefreshRates.Contains(SelectedDisplayRefreshRateHz);
+
+    public bool CanChangeDisplayRefreshRate => !IsDisplayBusy && displayController is not null;
 
     public bool IsAutomaticRefreshRateEnabled => applicationSettings.AutomaticRefreshRate;
 
@@ -1477,8 +1431,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsDrawerOpen));
             OnPropertyChanged(nameof(DrawerTitle));
-            OnPropertyChanged(nameof(DrawerIcon));
-            OnPropertyChanged(nameof(DrawerDescription));
+            NotifyPageHeader();
         }
     }
 
@@ -1530,6 +1483,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (isShutdownScheduled == value) return;
             isShutdownScheduled = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(HomeOtherState));
             OnPropertyChanged(nameof(CanScheduleShutdown));
             OnPropertyChanged(nameof(CanCancelShutdown));
         }
@@ -1542,8 +1496,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public string ShutdownStatusText
     {
         get => shutdownStatusText;
-        private set { if (shutdownStatusText == value) return; shutdownStatusText = value; OnPropertyChanged(); }
+        private set { if (shutdownStatusText == value) return; shutdownStatusText = value; OnPropertyChanged(); OnPropertyChanged(nameof(HasShutdownStatus)); }
     }
+
+    /// <summary>What the last request did; nothing before the first one.</summary>
+    public bool HasShutdownStatus => shutdownStatusText.Length > 0;
 
     public string ShutdownCountdownText
     {
@@ -1568,7 +1525,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool IsFanBoostEnabled
     {
         get => isFanBoostEnabled;
-        private set { if (isFanBoostEnabled == value) return; isFanBoostEnabled = value; OnPropertyChanged(); }
+        private set { if (isFanBoostEnabled == value) return; isFanBoostEnabled = value; OnPropertyChanged(); OnPropertyChanged(nameof(HomeOtherState)); }
     }
 
     public bool CanToggleFanBoost => fanBoostController is not null && IsFanBoostSupported && !isFanBoostBusy;
@@ -1578,12 +1535,25 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         private set { if (fanBoostStatusText == value) return; fanBoostStatusText = value; OnPropertyChanged(); }
     }
 
+    /// <summary>The switch itself says on or off; the line below it is for a machine without it and for failures.</summary>
+    public bool HasFanBoostNotice => fanBoostNeedsNotice;
+
+    private bool fanBoostNeedsNotice;
+
+    private void ShowFanBoostStatus(string text, bool notice)
+    {
+        FanBoostStatusText = text;
+        if (fanBoostNeedsNotice == notice) return;
+        fanBoostNeedsNotice = notice;
+        OnPropertyChanged(nameof(HasFanBoostNotice));
+    }
+
     public async Task OpenOtherAsync(CancellationToken cancellationToken)
     {
         ActiveDrawer = HomeDrawer.Other;
         if (fanBoostController is null)
         {
-            FanBoostStatusText = "当前控制链未提供强冷接口。";
+            ShowFanBoostStatus("当前控制链未提供强冷接口。", notice: true);
             return;
         }
 
@@ -1598,13 +1568,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await fanBoostController.SetAsync(enabled, cancellationToken);
-            FanBoostStatusText = result.Reason;
-            await RefreshFanBoostAsync(cancellationToken);
+            ShowFanBoostStatus(result.Reason, notice: !result.Succeeded);
+            await RefreshFanBoostAsync(cancellationToken, keepNotice: !result.Succeeded);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            FanBoostStatusText = $"强冷切换失败：{exception.Message}";
-            await RefreshFanBoostAsync(cancellationToken);
+            ShowFanBoostStatus($"强冷切换失败：{exception.Message}", notice: true);
+            await RefreshFanBoostAsync(cancellationToken, keepNotice: true);
         }
         finally
         {
@@ -1665,7 +1635,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public void RefreshShutdownCountdown() => OnPropertyChanged(nameof(ShutdownCountdownText));
 
-    private async Task RefreshFanBoostAsync(CancellationToken cancellationToken)
+    // A failed switch keeps its reason on screen; the state read after it still moves the switch.
+    private async Task RefreshFanBoostAsync(CancellationToken cancellationToken, bool keepNotice = false)
     {
         if (fanBoostController is null) return;
         try
@@ -1673,14 +1644,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var state = await fanBoostController.ReadAsync(cancellationToken);
             IsFanBoostSupported = state.Supported;
             IsFanBoostEnabled = state.Enabled;
-            FanBoostStatusText = state.Supported
-                ? state.Enabled ? "强冷运行中，风扇保持最大转速。" : "强冷已关闭，风扇由当前 OEM 档位管理。"
-                : "当前机型未返回强冷支持状态。";
+            if (!keepNotice)
+                ShowFanBoostStatus(state.Supported
+                    ? state.Enabled ? "强冷运行中，风扇保持最大转速。" : "强冷已关闭，风扇由当前 OEM 档位管理。"
+                    : "当前机型未返回强冷支持状态。", notice: !state.Supported);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             IsFanBoostSupported = false;
-            FanBoostStatusText = $"强冷状态读取失败：{exception.Message}";
+            ShowFanBoostStatus($"强冷状态读取失败：{exception.Message}", notice: true);
         }
     }
 
@@ -1707,37 +1679,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         _ => UiCopy.SettingsTitle
     };
 
-    public string DrawerIcon => ActiveDrawer switch
-    {
-        HomeDrawer.PerformanceMonitor => "▥",
-        HomeDrawer.Performance => "⚡",
-        HomeDrawer.Fan => "❋",
-        HomeDrawer.GpuOutput => "▣",
-        HomeDrawer.Lighting => "✦",
-        HomeDrawer.LiquidCooling => "●",
-        HomeDrawer.Keyboard => "⌨",
-        HomeDrawer.Battery => "▤",
-        HomeDrawer.DisplayColor => "▤",
-        HomeDrawer.Other => "•••",
-        _ => "⚙"
-    };
-
-    public string DrawerDescription => ActiveDrawer switch
-    {
-        HomeDrawer.PerformanceMonitor => "设置独立监控小窗的位置和显示内容。",
-        HomeDrawer.Performance => UiCopy.PerformanceDrawerDescription,
-        HomeDrawer.Fan => UiCopy.FanDrawerDescription,
-        HomeDrawer.GpuOutput => UiCopy.GpuOutputDrawerDescription,
-        HomeDrawer.Lighting => UiCopy.LightingDrawerDescription,
-        HomeDrawer.LiquidCooling => UiCopy.LiquidCoolingDrawerDescription,
-        HomeDrawer.Keyboard => UiCopy.KeyboardDrawerDescription,
-        HomeDrawer.Battery => UiCopy.BatteryDrawerDescription,
-        HomeDrawer.DisplayColor => UiCopy.DisplayDrawerDescription,
-        HomeDrawer.Other => UiCopy.OtherDrawerDescription,
-        HomeDrawer.Announcements => Announcements.EntryDescription,
-        _ => UiCopy.SettingsDrawerDescription
-    };
-
     public GpuOutputMode SelectedGpuOutputMode
     {
         get => selectedGpuOutputMode;
@@ -1753,20 +1694,22 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool SupportsHybridGpuMode => gpuOutputState?.Capabilities.SupportsHybrid == true;
     public bool SupportsDiscreteGpuMode => gpuOutputState?.Capabilities.SupportsDiscrete == true;
     public bool SupportsIntegratedGpuMode => gpuOutputState?.Capabilities.SupportsIntegrated == true;
+    // What each choice on the page says beside its name: in use now, chosen but waiting for the restart, or nothing.
+    // Before the restart Windows only tells whether the panel is on the discrete GPU, so only that one is certain.
+    public string HybridGpuModeTag => GpuModeTag(GpuOutputMode.Hybrid);
+    public string DiscreteGpuModeTag => GpuModeTag(GpuOutputMode.Discrete);
+    public string IntegratedGpuModeTag => GpuModeTag(GpuOutputMode.Integrated);
+
+    private string GpuModeTag(GpuOutputMode mode) => gpuOutputState switch
+    {
+        { IsPendingRestart: true } state when state.Mode == mode => "重启后生效",
+        { IsPendingRestart: true, PanelOnDiscreteGpu: true } when mode == GpuOutputMode.Discrete => "正在使用",
+        { IsPendingRestart: false } state when state.Mode == mode => "正在使用",
+        _ => ""
+    };
     public bool IsGpuOutputApplyEnabled => gpuOutputModeController is not null && gpuOutputState is not null &&
         gpuOutputState.Capabilities.Supports(SelectedGpuOutputMode) &&
         gpuOutputState.Mode != SelectedGpuOutputMode && !isApplyingGpuOutputMode;
-
-    public string GpuOutputStatusText
-    {
-        get => gpuOutputStatusText;
-        private set
-        {
-            if (gpuOutputStatusText == value) return;
-            gpuOutputStatusText = value;
-            OnPropertyChanged();
-        }
-    }
 
     public TurboStrategy SelectedTurboStrategy
     {
@@ -1782,6 +1725,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged();
             OnPropertyChanged(nameof(Tradeoff));
             OnPropertyChanged(nameof(CurrentFanProfileLabel));
+            OnPropertyChanged(nameof(DrawerSubtitle));
             RefreshPerformanceProperties();
         }
     }
@@ -1808,23 +1752,27 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         _ => "当前：未知模式"
     };
 
-    public string FanAccentColor => SelectedProfileId switch
+    /// <summary>The current mode's color and its soft background, the same as on its card on the home page.</summary>
+    public string FanAccentColor => AppTheme.ColorOf(ModeColorKey("Line") ?? "MutedBrush", SelectedUiThemeCode);
+
+    public string FanAccentSurfaceColor => AppTheme.ColorOf(ModeColorKey("Card") ?? "ControlSurfaceBrush", SelectedUiThemeCode);
+
+    private string? ModeColorKey(string part) => SelectedProfileId switch
     {
-        "office" => "#22A967",
-        "balanced" => "#2185F4",
-        "turbo" => "#9339DB",
-        "custom" => "#D58A00",
-        _ => "#718095"
+        "office" => $"Office{part}Brush",
+        "balanced" => $"Balanced{part}Brush",
+        "turbo" => $"Turbo{part}Brush",
+        "custom" => $"Custom{part}Brush",
+        _ => null
     };
 
-    public string FanAccentSurfaceColor => SelectedProfileId switch
+    private void NotifyModeColors()
     {
-        "office" => "#DDF8E8",
-        "balanced" => "#DCEEFF",
-        "turbo" => "#EEDCFF",
-        "custom" => "#FFF0D8",
-        _ => "#F1F4F9"
-    };
+        OnPropertyChanged(nameof(FanAccentColor));
+        OnPropertyChanged(nameof(FanAccentSurfaceColor));
+        OnPropertyChanged(nameof(PerformanceAccentColor));
+        OnPropertyChanged(nameof(PerformanceAccentSurfaceColor));
+    }
 
     public string PerformanceAccentColor => FanAccentColor;
 
@@ -2185,18 +2133,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public bool IsCustomProfileSelected => SelectedProfileId == "custom";
 
-    public string AdvancedPerformanceTitle => IsCustomProfileSelected
-        ? "自定义模式 · CPU / GPU 高级设置"
-        : $"{CurrentFanProfileLabel.Replace("当前：", string.Empty)} · 高级参数只读";
-
-    public string AdvancedPerformanceDescription => IsCustomProfileSelected
-        ? "调整后自动应用到当前方案。"
-        : "请切换到自定义模式后调整这些参数。";
-
-    public string AdvancedPerformanceApplyLabel => IsCustomProfileSelected
-        ? "调整后自动应用"
-        : "仅在自定义模式可调整";
-
     public bool CustomOverclockingEnabled
     {
         get => customOverclockingEnabled;
@@ -2306,41 +2242,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
-    public string CustomPerformanceStatusText
-    {
-        get => customPerformanceStatusText;
-        private set { if (customPerformanceStatusText == value) return; customPerformanceStatusText = value; OnPropertyChanged(); }
-    }
-
     private string gpuPowerStatusText = "";
     public string GpuPowerStatusText
     {
         get => gpuPowerStatusText;
         private set { if (gpuPowerStatusText == value) return; gpuPowerStatusText = value; OnPropertyChanged(); }
-    }
-
-    public string FanCurveLimitText
-    {
-        get
-        {
-            var points = fanDraft is null
-                ? []
-                : (showingCpuFan ? fanDraft.Cpu : fanDraft.Gpu)
-                    .Where(point => point.UpTemperatureC < 255)
-                    .ToArray();
-            if (points.Length == 0)
-            {
-                return "正在读取风扇曲线…";
-            }
-
-            if (!IsCustomProfileSelected && fanReadback is null)
-            {
-                return "示意曲线，实际转速由电脑控制。";
-            }
-
-            var channel = showingCpuFan ? "CPU" : "GPU";
-            return $"{channel} 曲线最高温度：{points[^1].UpTemperatureC}℃";
-        }
     }
 
     public string SelectedProfileId
@@ -2364,10 +2270,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(Tradeoff));
             OnPropertyChanged(nameof(IsTradeoffVisible));
             OnPropertyChanged(nameof(CurrentFanProfileLabel));
-            OnPropertyChanged(nameof(FanAccentColor));
-            OnPropertyChanged(nameof(FanAccentSurfaceColor));
-            OnPropertyChanged(nameof(PerformanceAccentColor));
-            OnPropertyChanged(nameof(PerformanceAccentSurfaceColor));
+            OnPropertyChanged(nameof(DrawerSubtitle));
+            NotifyModeColors();
             OnPropertyChanged(nameof(CanEditOemPowerLimits));
             OnPropertyChanged(nameof(CanEditDirectPowerLimits));
             OnPropertyChanged(nameof(CanEditPowerLimits));
@@ -2378,11 +2282,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(CanEditFanSettings));
             OnPropertyChanged(nameof(IsFanApplyEnabled));
             OnPropertyChanged(nameof(FanEditingAvailabilityText));
-            OnPropertyChanged(nameof(FanCurveModeHeading));
             OnPropertyChanged(nameof(FanCurveSurfaceOpacity));
-            OnPropertyChanged(nameof(AdvancedPerformanceTitle));
-            OnPropertyChanged(nameof(AdvancedPerformanceDescription));
-            OnPropertyChanged(nameof(AdvancedPerformanceApplyLabel));
             RefreshPerformanceProperties();
         }
     }
@@ -2523,6 +2423,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
 
         ExpireTelemetry(snapshot.CapturedAt);
+        NotifyFanCurveTemperatureIfOpen();
+        NotifyOfficeWhenIdleIfOpen();
         SetTelemetryStatus($"只读传感器 · 更新于 {snapshot.CapturedAt:HH:mm:ss}");
     }
 
@@ -2620,7 +2522,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             Temperature = FormatTemperature(temperature)
         };
-        if (updated != match.device) Devices[match.index] = updated;
+        if (updated == match.device) return;
+        Devices[match.index] = updated;
+        NotifyFanCurveTemperatureIfOpen();
+    }
+
+    private void NotifyFanCurveTemperatureIfOpen()
+    {
+        if (ActiveDrawer == HomeDrawer.Fan) OnPropertyChanged(nameof(FanCurveTemperature));
     }
 
     public void ApplyFanTable(FanCurveTable table)
@@ -2634,9 +2543,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         isFanIndependentOutputEnabled = table.IndependentCpuGpuControl;
         OnPropertyChanged(nameof(IsFanIndependentOutputEnabled));
         RefreshFanPoints();
-        FanStatusText = IsCustomProfileSelected
+        ShowStatus(HomeDrawer.Fan, IsCustomProfileSelected
             ? "已读取当前方案的风扇设置"
-            : "已读取官方风扇设置";
+            : "已读取官方风扇设置", PageStatusKind.Ready);
         StatusMessage = fanController is null
             ? "已读取官方风扇曲线 · 当前控制器不可用"
             : IsCustomProfileSelected
@@ -2656,6 +2565,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         showingCpuFan = cpu;
         OnPropertyChanged(nameof(IsShowingCpuFan));
         OnPropertyChanged(nameof(IsShowingGpuFan));
+        OnPropertyChanged(nameof(FanCurveTemperature));
         RefreshFanPoints();
     }
 
@@ -2670,7 +2580,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         fanDraft = CloneTable(fanReadback);
         fanDraftsByProfile[CurrentFanCurveKey] = fanDraft;
         RefreshFanPoints();
-        FanStatusText = "已恢复该档位原厂默认曲线 · 未写入硬件";
+        ShowStatus(HomeDrawer.Fan, "已恢复该档位原厂默认曲线 · 未写入硬件", PageStatusKind.Done);
     }
 
     public async Task OpenFanCurveAsync(CancellationToken cancellationToken)
@@ -2682,7 +2592,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OpenFanCurve();
         if (fanController is null)
         {
-            FanStatusText = "本机风扇写入控制器不可用。";
+            ShowStatus(HomeDrawer.Fan, "本机风扇写入控制器不可用。", PageStatusKind.Attention);
             return;
         }
 
@@ -2694,7 +2604,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (isShuttingDown || targetKey != CurrentFanCurveKey) return;
             if (table is null || response is null)
             {
-                FanStatusText = "未取得完整风扇曲线与响应设置，请稍后重试。";
+                ShowStatus(HomeDrawer.Fan, "未取得完整风扇曲线与响应设置，请稍后重试。", PageStatusKind.Attention);
                 return;
             }
             ApplyFanTable(table);
@@ -2702,7 +2612,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            FanStatusText = $"读取风扇设置失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Fan, $"读取风扇设置失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -2720,13 +2630,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         bool IsCurrentTarget() => !isShuttingDown && targetKey == CurrentFanCurveKey && targetSelection == CurrentPlatformSelection();
         if (!IsCustomProfileSelected)
         {
-            FanStatusText = "请切换到自定义模式后调整风扇。";
+            ShowStatus(HomeDrawer.Fan, "请切换到自定义模式后调整风扇。", PageStatusKind.Attention);
             StatusMessage = FanStatusText;
             return;
         }
         if (!SupportsPlatformMode(PlatformMode.Custom) || !SupportsFeature(HardwareFeature.OemFanCurves))
         {
-            FanStatusText = "自定义档位或风扇控制尚未确认，曲线仅供查看。";
+            ShowStatus(HomeDrawer.Fan, "自定义档位或风扇控制尚未确认，曲线仅供查看。", PageStatusKind.Attention);
             StatusMessage = FanStatusText;
             return;
         }
@@ -2744,7 +2654,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 FanTransitionSensitivity);
             var result = await fanController.ApplyAsync(target, response, cancellationToken);
             if (!IsCurrentTarget()) return;
-            FanStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Fan, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded)
             {
@@ -2754,13 +2664,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 if (!IsCurrentTarget()) return;
                 if (confirmed is not null) ApplyFanTable(confirmed);
                 if (confirmedResponse is not null) ApplyFanResponse(confirmedResponse);
-                FanStatusText = result.Reason;
+                ShowStatus(HomeDrawer.Fan, result.Reason, PageStatusKind.Done);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsCurrentTarget()) return;
-            FanStatusText = $"风扇设置失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Fan, $"风扇设置失败：{exception.Message}", PageStatusKind.Attention);
             StatusMessage = FanStatusText;
         }
         finally
@@ -2779,7 +2689,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         bool IsCurrentTarget() => !isShuttingDown && targetKey == CurrentFanCurveKey && targetSelection == CurrentPlatformSelection();
         if (!IsCustomProfileSelected)
         {
-            FanStatusText = "请切换到自定义模式后恢复默认曲线。";
+            ShowStatus(HomeDrawer.Fan, "请切换到自定义模式后恢复默认曲线。", PageStatusKind.Attention);
             StatusMessage = FanStatusText;
             return;
         }
@@ -2789,18 +2699,18 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             var result = await fanController.RestoreAsync(fanDraft.Name, cancellationToken);
             if (!IsCurrentTarget()) return;
-            FanStatusText = result.Result.Reason;
+            ShowStatus(HomeDrawer.Fan, result.Result.Reason, KindOf(result.Result));
             StatusMessage = result.Result.Reason;
             if (result.Result.Succeeded && result.Table is not null)
             {
                 ApplyFanTable(result.Table);
-                FanStatusText = result.Result.Reason;
+                ShowStatus(HomeDrawer.Fan, result.Result.Reason, PageStatusKind.Done);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsCurrentTarget()) return;
-            FanStatusText = $"恢复原厂风扇曲线失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Fan, $"恢复原厂风扇曲线失败：{exception.Message}", PageStatusKind.Attention);
             StatusMessage = FanStatusText;
         }
         finally
@@ -2820,9 +2730,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     {
         if (fanReadback is null && fanReadbacksByProfile.Count == 0)
         {
-            FanStatusText = reason.Contains("官方控制中心", StringComparison.Ordinal)
+            ShowStatus(HomeDrawer.Fan, reason.Contains("官方控制中心", StringComparison.Ordinal)
                 ? reason
-                : "官方 GCU 状态通道暂不可用 · 将自动重试";
+                : "官方 GCU 状态通道暂不可用 · 将自动重试", PageStatusKind.Attention);
         }
     }
 
@@ -3257,15 +3167,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 var state = snapshot.State;
                 if (state is null)
                 {
-                    CustomPerformanceStatusText = "OEM 未返回自定义高级参数，保留当前草稿。";
+                    ShowStatus(HomeDrawer.Performance, "OEM 未返回自定义高级参数，保留当前草稿。", PageStatusKind.Attention);
                     return;
                 }
                 ApplyCustomPerformanceState(state);
                 ApplyGpuClockOffsetReadback(snapshot.Gpu);
-                CustomPerformanceStatusText = hasGpuClockOffsetReadback
+                ShowStatus(HomeDrawer.Performance, hasGpuClockOffsetReadback
                     ? "已读取当前自定义方案的 CPU / GPU 高级参数。"
-                    : "已读取高级参数；GPU 频率范围未确认，偏移调整暂不可用。";
-                if (snapshot.PowerBudgetNote.Length > 0) CustomPerformanceStatusText = snapshot.PowerBudgetNote;
+                    : "已读取高级参数；GPU 频率范围未确认，偏移调整暂不可用。", hasGpuClockOffsetReadback ? PageStatusKind.Ready : PageStatusKind.Attention);
+                if (snapshot.PowerBudgetNote.Length > 0) ShowStatus(HomeDrawer.Performance, snapshot.PowerBudgetNote, PageStatusKind.Attention);
                 return;
             }
 
@@ -3273,16 +3183,16 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (!IsCurrentRead()) return;
             if (gpu is null)
             {
-                CustomPerformanceStatusText = "OEM 当前模式未返回 GPU 高级字段；当前预设保持固件只读。";
+                ShowStatus(HomeDrawer.Performance, "OEM 当前模式未返回 GPU 高级字段；当前预设保持固件只读。", PageStatusKind.Ready);
                 return;
             }
             ApplyGpuPerformanceState(gpu);
-            CustomPerformanceStatusText = "已读取当前 OEM 模式的 GPU 字段，仅供参考；高级参数仅在自定义模式可调整。";
+            ShowStatus(HomeDrawer.Performance, "已读取当前 OEM 模式的 GPU 字段，仅供参考；高级参数仅在自定义模式可调整。", PageStatusKind.Ready);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsCurrentRead()) return;
-            CustomPerformanceStatusText = $"高级参数读取失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Performance, $"高级参数读取失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -3316,7 +3226,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             var result = await customPerformanceController.ApplySettingAsync(profileIndex, setting, value, cancellationToken);
             if (!IsCurrentTarget()) return;
-            CustomPerformanceStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Performance, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (IsGpuPowerSetting(setting)) GpuPowerStatusText = result.Reason;
             await RefreshEditedGpuFieldAsync(setting, draftBeforeApply, IsCurrentTarget, cancellationToken);
@@ -3324,7 +3234,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsCurrentTarget()) return;
-            CustomPerformanceStatusText = $"单项参数写入失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Performance, $"单项参数写入失败：{exception.Message}", PageStatusKind.Attention);
             StatusMessage = CustomPerformanceStatusText;
             if (IsGpuPowerSetting(setting)) GpuPowerStatusText = CustomPerformanceStatusText;
             try { await RefreshEditedGpuFieldAsync(setting, draftBeforeApply, IsCurrentTarget, cancellationToken); }
@@ -3332,7 +3242,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             {
                 if (IsCurrentTarget())
                 {
-                    CustomPerformanceStatusText += " · 无法回读实际值，请重新读取。";
+                    ShowStatus(HomeDrawer.Performance, $"{CustomPerformanceStatusText} · 无法回读实际值，请重新读取。", PageStatusKind.Attention);
                     if (IsGpuPowerSetting(setting)) GpuPowerStatusText = CustomPerformanceStatusText;
                 }
             }
@@ -3424,7 +3334,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             profileIndex != SelectedCustomProfileIndex || targetSelection != CurrentPlatformSelection()) return;
         if (!IsCustomProfileSelected)
         {
-            CustomPerformanceStatusText = "OEM 预设的 CPU / GPU 高级参数由固件锁定；仅在自定义模式允许调整。";
+            ShowStatus(HomeDrawer.Performance, "OEM 预设的 CPU / GPU 高级参数由固件锁定；仅在自定义模式允许调整。", PageStatusKind.Attention);
             StatusMessage = CustomPerformanceStatusText;
             return;
         }
@@ -3437,7 +3347,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var result = await customPerformanceController.ApplyAsync(
                 profileIndex, state, cancellationToken);
             if (!IsCurrentTarget()) return;
-            CustomPerformanceStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Performance, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded)
             {
@@ -3447,7 +3357,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                     ApplyCustomPerformanceState(readback);
                 else
                 {
-                    CustomPerformanceStatusText = "命令已提交；OEM 状态尚未同步，保留本次输入值。";
+                    ShowStatus(HomeDrawer.Performance, "命令已提交；OEM 状态尚未同步，保留本次输入值。", PageStatusKind.Attention);
                     StatusMessage = CustomPerformanceStatusText;
                 }
             }
@@ -3455,7 +3365,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsCurrentTarget()) return;
-            CustomPerformanceStatusText = $"高级参数写入失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Performance, $"高级参数写入失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -3486,13 +3396,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             var result = await customPerformanceController.ApplyGpuClockOffsetsAsync(profileIndex, target, cancellationToken);
             if (!IsCurrentTarget()) return;
-            CustomPerformanceStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Performance, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             if (!IsCurrentTarget()) return;
-            CustomPerformanceStatusText = $"GPU 频率偏移写入失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Performance, $"GPU 频率偏移写入失败：{exception.Message}", PageStatusKind.Attention);
             StatusMessage = CustomPerformanceStatusText;
         }
         finally
@@ -3574,7 +3484,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         ActiveDrawer = HomeDrawer.Keyboard;
         if (quickControlsController is null)
         {
-            KeyboardControlsStatusText = "官方快捷控制通道未接入。";
+            ShowStatus(HomeDrawer.Keyboard, "官方快捷控制通道未接入。", PageStatusKind.Attention);
             return;
         }
 
@@ -3607,9 +3517,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         readAny |= await ReadQuickControlPartAsync("键盘灯光状态",
             () => controller.ReadKeyboardLightingAsync(cancellationToken), ApplyKeyboardLighting, failures, cancellationToken);
         if (generation != keyboardControlWriteGeneration || keyboardControlWrites > 0) return;
-        KeyboardControlsStatusText = failures.Count == 0
+        ShowStatus(HomeDrawer.Keyboard, failures.Count == 0
             ? "Windows 通用开关与官方按键状态已读取。"
-            : (readAny ? "部分状态读取失败，已保留已确认状态：" : "按键与设备状态读取失败：") + string.Join("；", failures);
+            : (readAny ? "部分状态读取失败，已保留已确认状态：" : "按键与设备状态读取失败：") + string.Join("；", failures), failures.Count == 0 ? PageStatusKind.Ready : PageStatusKind.Attention);
     }
 
     /// <summary>
@@ -3771,7 +3681,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public async Task OpenLiquidCoolingAsync(CancellationToken cancellationToken)
     {
         ActiveDrawer = HomeDrawer.LiquidCooling;
-        if (quickControlsController is null) { LiquidCoolingStatusText = "官方快捷控制通道未接入。"; return; }
+        if (quickControlsController is null) { ShowStatus(HomeDrawer.LiquidCooling, "官方快捷控制通道未接入。", PageStatusKind.Attention); return; }
         await CheckLiquidCoolingAsync("drawer", connectSavedDevice: false, cancellationToken);
     }
 
@@ -3809,7 +3719,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         CancelLiquidCoolingRecovery();
         await liquidCoolingOperationGate.WaitAsync(cancellationToken);
         IsLiquidCoolingBusy = true;
-        LiquidCoolingStatusText = "正在通过机械革命 GCU 扫描兼容蓝牙水冷设备…";
+        ShowStatus(HomeDrawer.LiquidCooling, "正在通过机械革命 GCU 扫描兼容蓝牙水冷设备…", PageStatusKind.Done);
         try
         {
             if (isShuttingDown) return;
@@ -3817,15 +3727,18 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var revision = liquidCoolingSelectionRevision;
             await ReadCoolingLinkAsync(scanned, "scan", revision, cancellationToken);
             if (!IsCurrentCoolerRequest(revision)) return;
-            LiquidCoolingStatusText = LiquidCoolingDevices.Count == 0
-                ? "暂未发现兼容水冷；请确认水冷已通电并靠近电脑，然后重新扫描。"
-                : scanned?.Connected == true ? LiquidCoolingConnectionStatusText
-                : scanned?.Devices.Count == 0 ? "GCU 已记住此设备，但扫描列表暂为空；可以点击连接重试。"
-                : $"发现 {LiquidCoolingDevices.Count} 个兼容水冷设备，请选择后连接。";
+            if (LiquidCoolingDevices.Count == 0)
+                ShowStatus(HomeDrawer.LiquidCooling, "暂未发现兼容水冷；请确认水冷已通电并靠近电脑，然后重新扫描。", PageStatusKind.Attention);
+            else if (scanned?.Connected == true)
+                ShowStatus(HomeDrawer.LiquidCooling, LiquidCoolingConnectionStatusText, PageStatusKind.Ready);
+            else if (scanned?.Devices.Count == 0)
+                ShowStatus(HomeDrawer.LiquidCooling, "GCU 已记住此设备，但扫描列表暂为空；可以点击连接重试。", PageStatusKind.Attention);
+            else
+                ShowStatus(HomeDrawer.LiquidCooling, $"发现 {LiquidCoolingDevices.Count} 个兼容水冷设备，请选择后连接。", PageStatusKind.Done);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LiquidCoolingStatusText = $"扫描水冷设备失败：{exception.Message}";
+            ShowStatus(HomeDrawer.LiquidCooling, $"扫描水冷设备失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -3850,7 +3763,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             {
                 var selection = await quickControlsController.SelectLiquidCoolingDeviceAsync(device, cancellationToken);
                 if (!IsCurrentCoolerRequest(revision)) return;
-                if (!selection.Succeeded) { LiquidCoolingStatusText = selection.Reason; return; }
+                if (!selection.Succeeded) { ShowStatus(HomeDrawer.LiquidCooling, selection.Reason, PageStatusKind.Attention); return; }
             }
             liquidCoolingSelectionDraft = false;
             liquidCoolingStartupAutoConnectSuppressed = false;
@@ -3858,15 +3771,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 attemptedStaleCooler = device;
             var result = await ConnectSelectedCoolerAsync(device, true, revision, cancellationToken);
             if (!IsCurrentCoolerRequest(revision)) return;
-            LiquidCoolingStatusText = StatusMessage = result.Reason;
+            ShowStatus(HomeDrawer.LiquidCooling, StatusMessage = result.Reason, KindOf(result));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            if (IsCurrentCoolerRequest(revision)) LiquidCoolingStatusText = "连接过程被中断，请检查水冷状态。";
+            if (IsCurrentCoolerRequest(revision)) ShowStatus(HomeDrawer.LiquidCooling, "连接过程被中断，请检查水冷状态。", PageStatusKind.Attention);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            if (IsCurrentCoolerRequest(revision)) LiquidCoolingStatusText = $"连接水冷失败：{exception.Message}";
+            if (IsCurrentCoolerRequest(revision)) ShowStatus(HomeDrawer.LiquidCooling, $"连接水冷失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -3914,7 +3827,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (!IsCurrentCoolerRequest(revision)) return;
             if (result.Succeeded)
             {
-                LiquidCoolingStatusText = StatusMessage = result.Reason;
+                ShowStatus(HomeDrawer.LiquidCooling, StatusMessage = result.Reason, PageStatusKind.Done);
                 return;
             }
             var evidence = AboutThisCooler(state);
@@ -3923,7 +3836,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 (evidence ? state!.Connected.ToString() : "unknown") + "; Windows=" +
                 (windowsLiquidCoolingConnected?.ToString() ?? "unknown"));
             if (evidence && !state!.Connected)
-                LiquidCoolingStatusText = StatusMessage = "水冷已断开。";
+                ShowStatus(HomeDrawer.LiquidCooling, StatusMessage = "水冷已断开。", PageStatusKind.Done);
             // A disconnect refused before it was sent changed nothing. Otherwise the cooler is still connected only
             // when the GCU and Windows both say so for it; an unknown leaves automatic connection paused.
             else if (result.NoCommandIssued || evidence && state!.Connected && windowsLiquidCoolingConnected == true)
@@ -3936,10 +3849,10 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 liquidCoolingReconnect.Restore(reconnectBefore);
                 if (state is not null && (!state.Connected || windowsLiquidCoolingConnected != false))
                     liquidCoolingReconnect.Observe(state);
-                LiquidCoolingStatusText = StatusMessage = result.NoCommandIssued ? result.Reason : "断开未完成，水冷仍处于连接状态。";
+                ShowStatus(HomeDrawer.LiquidCooling, StatusMessage = result.NoCommandIssued ? result.Reason : "断开未完成，水冷仍处于连接状态。", PageStatusKind.Attention);
             }
             else
-                LiquidCoolingStatusText = StatusMessage = "断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。";
+                ShowStatus(HomeDrawer.LiquidCooling, StatusMessage = "断开结果未确认，自动连接已暂停；之后在本页手动连接即可恢复。", PageStatusKind.Attention);
         }
         finally
         {
@@ -3963,7 +3876,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         ActiveDrawer = HomeDrawer.Battery;
         if (quickControlsController is null)
         {
-            BatteryStatusText = "官方快捷控制通道未接入。";
+            ShowStatus(HomeDrawer.Battery, "官方快捷控制通道未接入。", PageStatusKind.Attention);
             return;
         }
 
@@ -3972,11 +3885,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             () => quickControlsController.ReadBatteryProtectionAsync(cancellationToken), ApplyBattery, failures, cancellationToken);
         readAny |= await ReadQuickControlPartAsync("电源设置状态",
             () => quickControlsController.ReadPowerSettingsAsync(cancellationToken), ApplyPowerSettings, failures, cancellationToken);
-        BatteryStatusText = failures.Count > 0
+        ShowStatus(HomeDrawer.Battery, failures.Count > 0
             ? (readAny ? "部分状态读取失败，已保留已确认状态：" : "电源与电池状态读取失败：") + string.Join("；", failures)
             : BatteryPercent is { } percent
                 ? $"电源与电池状态已读取 · 当前电量 {percent}%"
-                : "电源与电池状态已读取。";
+                : "电源与电池状态已读取。", failures.Count > 0 ? PageStatusKind.Attention : PageStatusKind.Ready);
     }
 
     public async Task OpenDisplayAsync(CancellationToken cancellationToken)
@@ -3996,17 +3909,17 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (displayController is not null)
             {
                 ApplyDisplaySnapshot(await displayController.ReadAsync(cancellationToken));
-                DisplayColorStatusText = "已读取当前显示器、分辨率与可用刷新率。";
+                ShowStatus(HomeDrawer.DisplayColor, "已读取当前显示器、分辨率与可用刷新率。", PageStatusKind.Ready);
                 windowsDisplayRead = true;
             }
             else
             {
-                DisplayColorStatusText = "Windows 显示控制器未接入。";
+                ShowStatus(HomeDrawer.DisplayColor, "Windows 显示控制器未接入。", PageStatusKind.Attention);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"读取 Windows 显示设置失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"读取 Windows 显示设置失败：{exception.Message}", PageStatusKind.Attention);
         }
 
         if (quickControlsController is not null)
@@ -4014,23 +3927,17 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             try
             {
                 ApplyDisplayFeatures(await quickControlsController.ReadDisplayFeaturesAsync(cancellationToken));
-                if (windowsDisplayRead) DisplayColorStatusText = "显示器、刷新率与 OEM 显示功能状态已读取。";
+                if (windowsDisplayRead) ShowStatus(HomeDrawer.DisplayColor, "显示器、刷新率与 OEM 显示功能状态已读取。", PageStatusKind.Ready);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                DisplayColorStatusText = $"刷新率已读取；OEM 显示功能状态读取失败：{exception.Message}";
+                ShowStatus(HomeDrawer.DisplayColor, $"刷新率已读取；OEM 显示功能状态读取失败：{exception.Message}", PageStatusKind.Attention);
             }
         }
-        EnsureSupportedDisplayPageSelected();
         IsDisplayBusy = false;
     }
 
     public Task OpenDisplayColorAsync(CancellationToken cancellationToken) => OpenDisplayAsync(cancellationToken);
-
-    public void SelectDisplaySettingsPage(DisplaySettingsPage page)
-    {
-        if (IsDisplayPageSupported(page)) SelectedDisplaySettingsPage = page;
-    }
 
     public async Task RefreshDisplayAsync(CancellationToken cancellationToken)
     {
@@ -4040,11 +3947,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             ApplyDisplaySnapshot(await displayController.ReadAsync(cancellationToken));
-            DisplayColorStatusText = "显示模式列表已刷新。";
+            ShowStatus(HomeDrawer.DisplayColor, "显示模式列表已刷新。", PageStatusKind.Ready);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"刷新显示模式失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"刷新显示模式失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -4078,7 +3985,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             // A newer click on this switch has the last word, in the status line too: an answer that comes back
             // after it changes nothing more. The command itself has run to its end in the hardware layer.
             if (!NoNewerKeyControlWrite(control, write)) return;
-            KeyboardControlsStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Keyboard, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded)
             {
@@ -4108,12 +4015,12 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 // A different state kept off the switch while the write was out is settled only by a read that
                 // names the switch; otherwise one more look comes, and nothing is sent again.
                 if (keptOff && !named) ScheduleKeyControlRecheck(utcNow());
-                KeyboardControlsStatusText = AppendQuickControlWarnings(result.Reason, failures);
+                ShowStatus(HomeDrawer.Keyboard, AppendQuickControlWarnings(result.Reason, failures), PageStatusKind.Attention);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            if (NoNewerKeyControlWrite(control, write)) KeyboardControlsStatusText = $"系统开关切换失败：{exception.Message}";
+            if (NoNewerKeyControlWrite(control, write)) ShowStatus(HomeDrawer.Keyboard, $"系统开关切换失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -4131,13 +4038,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetBatteryProtectionAsync(mode, cancellationToken);
-            BatteryStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Battery, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded) SelectedBatteryProtectionMode = mode;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            BatteryStatusText = $"电池保护切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Battery, $"电池保护切换失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -4148,16 +4055,16 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetPowerToggleAsync(control, enabled, cancellationToken);
-            BatteryStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Battery, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             var failures = new List<string>();
             await ReadQuickControlPartAsync("电源设置状态",
                 () => quickControlsController.ReadPowerSettingsAsync(cancellationToken), ApplyPowerSettings, failures, cancellationToken);
-            BatteryStatusText = AppendQuickControlWarnings(result.Reason, failures);
+            ShowStatus(HomeDrawer.Battery, AppendQuickControlWarnings(result.Reason, failures), failures.Count > 0 ? PageStatusKind.Attention : KindOf(result));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            BatteryStatusText = $"电源开关切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Battery, $"电源开关切换失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -4167,16 +4074,16 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetDeepSleepAsync(enabled, SelectedDeepSleepMinutes, cancellationToken);
-            BatteryStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Battery, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             var failures = new List<string>();
             await ReadQuickControlPartAsync("电源设置状态",
                 () => quickControlsController.ReadPowerSettingsAsync(cancellationToken), ApplyPowerSettings, failures, cancellationToken);
-            BatteryStatusText = AppendQuickControlWarnings(result.Reason, failures);
+            ShowStatus(HomeDrawer.Battery, AppendQuickControlWarnings(result.Reason, failures), failures.Count > 0 ? PageStatusKind.Attention : KindOf(result));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            BatteryStatusText = $"深度睡眠切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Battery, $"深度睡眠切换失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -4188,7 +4095,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetBatteryChargeLimitAsync(percent, cancellationToken);
-            BatteryStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Battery, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded)
             {
@@ -4200,7 +4107,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             BatteryChargeLimitPercent = previous;
-            BatteryStatusText = $"充电上限设置失败：{exception.Message}";
+            ShowStatus(HomeDrawer.Battery, $"充电上限设置失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -4210,14 +4117,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetDisplayColorAsync(mode, cancellationToken);
-            DisplayColorStatusText = result.Reason;
+            ShowStatus(HomeDrawer.DisplayColor, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded) SelectedDisplayColorMode = mode;
             else ReassertDisplayControlBindings();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"屏幕色彩切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"屏幕色彩切换失败：{exception.Message}", PageStatusKind.Attention);
             ReassertDisplayControlBindings();
         }
     }
@@ -4228,14 +4135,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetDisplayColorEnabledAsync(enabled, SelectedDisplayColorMode, cancellationToken);
-            DisplayColorStatusText = result.Reason;
+            ShowStatus(HomeDrawer.DisplayColor, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded) IsDisplayColorManagementEnabled = enabled;
             else ReassertDisplayControlBindings();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"色彩管理切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"色彩管理切换失败：{exception.Message}", PageStatusKind.Attention);
             ReassertDisplayControlBindings();
         }
     }
@@ -4246,21 +4153,25 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await quickControlsController.SetLocalDimmingAsync(enabled, cancellationToken);
-            DisplayColorStatusText = result.Reason;
+            ShowStatus(HomeDrawer.DisplayColor, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded) IsMiniLedLocalDimmingEnabled = enabled;
             else ReassertDisplayControlBindings();
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"Mini LED 局部调光切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"Mini LED 局部调光切换失败：{exception.Message}", PageStatusKind.Attention);
             ReassertDisplayControlBindings();
         }
     }
 
     public async Task ApplyDisplayRefreshRateAsync(CancellationToken cancellationToken)
     {
-        if (!CanApplyDisplayRefreshRate || displayController is null) return;
+        if (!CanApplyDisplayRefreshRate || displayController is null)
+        {
+            OnPropertyChanged(nameof(CurrentDisplayRefreshRateHz));
+            return;
+        }
         var selectedRate = SelectedDisplayRefreshRateHz;
         Interlocked.Increment(ref displayRequestRevision);
         await displayOperationGate.WaitAsync(cancellationToken);
@@ -4268,7 +4179,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var result = await displayController.SetRefreshRateAsync(selectedRate, cancellationToken);
-            DisplayColorStatusText = result.Reason;
+            ShowStatus(HomeDrawer.DisplayColor, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded && TrySaveSettings(applicationSettings with
             { PreferredAcRefreshRateHz = selectedRate }))
@@ -4279,12 +4190,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"刷新率切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"刷新率切换失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
             IsDisplayBusy = false;
             displayOperationGate.Release();
+            // The click already marked the new rate; the mark goes back to the rate in effect when it was refused.
+            OnPropertyChanged(nameof(CurrentDisplayRefreshRateHz));
         }
     }
 
@@ -4295,21 +4208,21 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         {
             Interlocked.Increment(ref displayRequestRevision);
             OnPropertyChanged(nameof(IsAutomaticRefreshRateEnabled));
-            DisplayColorStatusText = enabled
+            ShowStatus(HomeDrawer.DisplayColor, enabled
                 ? "自动刷新率已开启：DC 使用最低刷新率，AC 恢复偏好刷新率。"
-                : "自动刷新率已关闭。";
+                : "自动刷新率已关闭。", PageStatusKind.Done);
             if (!enabled && displayController is not null)
             {
                 await displayOperationGate.WaitAsync(cancellationToken);
                 try
                 {
                     var restored = await displayController.RestoreTemporaryRefreshRateAsync(cancellationToken);
-                    DisplayColorStatusText = restored.Reason;
+                    ShowStatus(HomeDrawer.DisplayColor, restored.Reason, KindOf(restored));
                     ApplyDisplaySnapshot(await displayController.ReadAsync(cancellationToken));
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
-                    DisplayColorStatusText = $"自动刷新率已关闭，但临时状态恢复失败：{exception.Message}";
+                    ShowStatus(HomeDrawer.DisplayColor, $"自动刷新率已关闭，但临时状态恢复失败：{exception.Message}", PageStatusKind.Attention);
                 }
                 finally { displayOperationGate.Release(); }
             }
@@ -4336,13 +4249,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 ? await displayController.RestoreTemporaryRefreshRateAsync(cancellationToken)
                 : await displayController.SetTemporaryRefreshRateAsync(
                     onAcPower ? preferred : snapshot.AvailableRefreshRatesHz.Min(), cancellationToken);
-            DisplayColorStatusText = result.Reason;
+            ShowStatus(HomeDrawer.DisplayColor, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             ApplyDisplaySnapshot(await displayController.ReadAsync(cancellationToken));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DisplayColorStatusText = $"自动刷新率应用失败：{exception.Message}";
+            ShowStatus(HomeDrawer.DisplayColor, $"自动刷新率应用失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -4360,7 +4273,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (isShuttingDown) return;
             IsLiquidCoolingBusy = true;
             var result = await quickControlsController.SetLiquidCoolingFanAsync(mode, cancellationToken);
-            LiquidCoolingStatusText = result.Reason;
+            ShowStatus(HomeDrawer.LiquidCooling, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded)
             {
@@ -4370,7 +4283,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LiquidCoolingStatusText = $"水冷风扇切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.LiquidCooling, $"水冷风扇切换失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally { IsLiquidCoolingBusy = false; liquidCoolingOperationGate.Release(); }
     }
@@ -4384,13 +4297,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             if (isShuttingDown) return;
             IsLiquidCoolingBusy = true;
             var result = await quickControlsController.SetLiquidCoolingPumpAsync(mode, cancellationToken);
-            LiquidCoolingStatusText = result.Reason;
+            ShowStatus(HomeDrawer.LiquidCooling, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded) SelectedLiquidCoolingPumpMode = mode;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LiquidCoolingStatusText = $"水冷泵切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.LiquidCooling, $"水冷泵切换失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally { IsLiquidCoolingBusy = false; liquidCoolingOperationGate.Release(); }
     }
@@ -4409,7 +4322,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var result = await quickControlsController.SetShortcutAsync(control, enabled, cancellationToken);
             // A newer click on this key has the last word, in the status line too.
             if (!NoNewerKeyControlWrite(control, write)) return;
-            KeyboardControlsStatusText = result.Reason;
+            ShowStatus(HomeDrawer.Keyboard, result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (!result.Succeeded) return;
             confirmed = enabled;
@@ -4422,7 +4335,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            if (NoNewerKeyControlWrite(control, write)) KeyboardControlsStatusText = $"按键开关切换失败：{exception.Message}";
+            if (NoNewerKeyControlWrite(control, write)) ShowStatus(HomeDrawer.Keyboard, $"按键开关切换失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -4444,7 +4357,15 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     private void ApplyShortcuts(ShortcutState? state, long? since)
     {
         if (state is null) return;
-        if (state.WinKeyEnabled is { } win && ShowsObserved(ShortcutControl.WinKey, win, since)) IsWinKeyEnabled = win;
+        if (state.WinKeyEnabled is { } win)
+        {
+            if (!winKeyStateKnown)
+            {
+                winKeyStateKnown = true;
+                OnPropertyChanged(nameof(HomeKeyboardState));
+            }
+            if (ShowsObserved(ShortcutControl.WinKey, win, since)) IsWinKeyEnabled = win;
+        }
         if (state.FnKeyEnabled is { } fn && ShowsObserved(ShortcutControl.FnKey, fn, since)) IsFnKeyEnabled = fn;
         if (state.OsdEnabled is { } osd && ShowsObserved(ShortcutControl.Osd, osd, since)) IsOsdEnabled = osd;
     }
@@ -4470,6 +4391,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SupportsTouchpadToggle));
         OnPropertyChanged(nameof(SupportsWebcamToggle));
         OnPropertyChanged(nameof(SupportsCopilotKeyToggle));
+        OnPropertyChanged(nameof(SupportsAnySystemToggle));
     }
 
     // Each switch the status names, unless something newer or a write of its own decides it for now.
@@ -4536,6 +4458,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SupportsDeepSleep));
         if (state.UsbChargingWhileOffEnabled is { } usb) IsUsbChargingWhileOffEnabled = usb;
         if (state.SettingStatusReadSucceeded) SupportsAcAutoBoot = state.SupportsAcAutoBoot;
+        OnPropertyChanged(nameof(SupportsAnyPowerSetting));
         if (state.AcAutoBootEnabled is { } ac) IsAcAutoBootEnabled = ac;
         if (state.HighPerformancePowerModeEnabled is { } performance) IsHighPerformancePowerModeEnabled = performance;
         if (state.DeepSleepEnabled is { } deepSleep) IsDeepSleepEnabled = deepSleep;
@@ -4555,7 +4478,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         if (state.ColorCalibrationEnabled is { } colorEnabled) IsDisplayColorManagementEnabled = colorEnabled;
         if (state.ColorMode is { } mode) SelectedDisplayColorMode = mode;
         if (state.LocalDimmingEnabled is { } localDimming) IsMiniLedLocalDimmingEnabled = localDimming;
-        EnsureSupportedDisplayPageSelected();
     }
 
     private void ReassertDisplayControlBindings()
@@ -4585,24 +4507,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SelectedDisplayRefreshRateHz));
         OnPropertyChanged(nameof(CanApplyDisplayRefreshRate));
         OnPropertyChanged(nameof(SupportsDisplayRefreshRate));
-        OnPropertyChanged(nameof(DisplaySettingsTabCount));
-        EnsureSupportedDisplayPageSelected();
-    }
-
-    private bool IsDisplayPageSupported(DisplaySettingsPage page) => page switch
-    {
-        DisplaySettingsPage.ColorCalibration => SupportsDisplayColorManagement,
-        DisplaySettingsPage.DisplayFeatures => SupportsMiniLedLocalDimming,
-        DisplaySettingsPage.RefreshRate => SupportsDisplayRefreshRate,
-        _ => false
-    };
-
-    private void EnsureSupportedDisplayPageSelected()
-    {
-        if (IsDisplayPageSupported(SelectedDisplaySettingsPage)) return;
-        if (SupportsDisplayColorManagement) SelectedDisplaySettingsPage = DisplaySettingsPage.ColorCalibration;
-        else if (SupportsMiniLedLocalDimming) SelectedDisplaySettingsPage = DisplaySettingsPage.DisplayFeatures;
-        else if (SupportsDisplayRefreshRate) SelectedDisplaySettingsPage = DisplaySettingsPage.RefreshRate;
     }
 
     private void ApplyLiquidCooling(LiquidCoolingState? state, bool linkChecked = false, bool? windows = null)
@@ -4666,6 +4570,8 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(LiquidCoolingConnectionStatusText));
         OnPropertyChanged(nameof(LiquidCoolingDeviceDisplayName));
         OnPropertyChanged(nameof(LiquidCoolingDeviceDetailsText));
+        OnPropertyChanged(nameof(HomeLiquidCoolingState));
+        NotifyPageHeaderIfOpen(HomeDrawer.LiquidCooling);
         RefreshLiquidCoolingActions();
     }
 
@@ -4690,11 +4596,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var revision = liquidCoolingSelectionRevision;
             var state = await quickControlsController.ReadLiquidCoolingAsync(cancellationToken);
             await ReadCoolingLinkAsync(state, "manual action", revision, cancellationToken);
-            if (IsCurrentCoolerRequest(revision)) LiquidCoolingStatusText = StatusMessage = result.Reason;
+            if (IsCurrentCoolerRequest(revision)) ShowStatus(HomeDrawer.LiquidCooling, StatusMessage = result.Reason, KindOf(result));
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LiquidCoolingStatusText = $"{failurePrefix}：{exception.Message}";
+            ShowStatus(HomeDrawer.LiquidCooling, $"{failurePrefix}：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -4711,14 +4617,13 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(CanPrimeLiquidCooling));
         OnPropertyChanged(nameof(CanResetLiquidCooling));
         OnPropertyChanged(nameof(CanControlLiquidCoolingStrategy));
-        OnPropertyChanged(nameof(CanChooseLiquidCoolingManualStrategy));
     }
 
     public async Task<bool> InitializeGpuOutputModeAsync(CancellationToken cancellationToken)
     {
         if (gpuOutputModeController is null)
         {
-            GpuOutputStatusText = "显卡输出控制器未接入";
+            ShowStatus(HomeDrawer.GpuOutput, "显卡输出控制器未接入", PageStatusKind.Attention);
             return false;
         }
 
@@ -4727,7 +4632,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             var state = await gpuOutputModeController.ReadStateAsync(cancellationToken);
             if (state is null)
             {
-                GpuOutputStatusText = "GCU 未返回可识别的显卡输出模式";
+                ShowStatus(HomeDrawer.GpuOutput, "GCU 未返回可识别的显卡输出模式", PageStatusKind.Attention);
                 return false;
             }
             ApplyGpuOutputState(state);
@@ -4735,7 +4640,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            GpuOutputStatusText = $"读取失败：{exception.Message}";
+            ShowStatus(HomeDrawer.GpuOutput, $"读取失败：{exception.Message}", PageStatusKind.Attention);
             RefreshGpuOutputProperties();
             return false;
         }
@@ -4743,13 +4648,19 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
     public void ApplyGpuOutputState(GpuOutputModeState state)
     {
-        gpuOutputState = state;
+        gpuOutputState = state = WithRestartDue(state);
         SelectedGpuOutputMode = state.Mode;
-        GpuOutputStatusText = state.IsPendingRestart
-            ? $"已设置为{GpuModeLabel(state.Mode)}，尚未生效 · 请点“重启”，关机再开机可能不生效"
-            : $"当前：{GpuModeLabel(state.Mode)} · 更改后需要重启生效";
+        ShowGpuOutputState(state);
         RefreshGpuOutputProperties();
     }
+
+    private void ShowGpuOutputState(GpuOutputModeState state) =>
+        ShowStatus(HomeDrawer.GpuOutput, state.IsPendingRestart
+            ? $"已设置为{GpuModeLabel(state.Mode)}，尚未生效 · 请点“重启”，关机再开机可能不生效"
+            : $"当前：{GpuModeLabel(state.Mode)} · 更改后需要重启生效", state.IsPendingRestart ? PageStatusKind.Attention : PageStatusKind.Ready);
+
+    private GpuOutputModeState WithRestartDue(GpuOutputModeState state) =>
+        state with { ChangedSinceStart = gpuOutputSwitched && state.Mode != gpuOutputModeInEffect };
 
     public async Task ApplyGpuOutputModeAsync(CancellationToken cancellationToken)
     {
@@ -4758,20 +4669,30 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
 
         if (isApplyingGpuOutputMode) return;
         var requestedMode = SelectedGpuOutputMode;
+        var before = gpuOutputState;
         isApplyingGpuOutputMode = true;
         RefreshGpuOutputProperties();
         try
         {
-            GpuOutputStatusText = $"正在写入并回读：{GpuModeLabel(SelectedGpuOutputMode)}";
+            ShowStatus(HomeDrawer.GpuOutput, $"正在写入并回读：{GpuModeLabel(SelectedGpuOutputMode)}", PageStatusKind.Done);
             var result = await gpuOutputModeController.SetModeAsync(requestedMode, cancellationToken);
-            GpuOutputStatusText = result.Reason;
-            StatusMessage = result.Reason;
             if (result.Succeeded)
-                gpuOutputState = gpuOutputState with { Mode = requestedMode };
+            {
+                if (!gpuOutputSwitched)
+                    gpuOutputModeInEffect = !before.IsPendingRestart ? before.Mode
+                        : before.PanelOnDiscreteGpu == true ? GpuOutputMode.Discrete : null;
+                gpuOutputSwitched = true;
+                gpuOutputState = WithRestartDue(gpuOutputState with { Mode = requestedMode });
+            }
+            // Back to the mode that is still running, there is nothing to restart for.
+            if (result.Succeeded && !gpuOutputState.IsPendingRestart) ShowGpuOutputState(gpuOutputState);
+            // Also when it worked: nothing changes on screen before the restart the text asks for.
+            else ShowStatus(HomeDrawer.GpuOutput, result.Reason, PageStatusKind.Attention);
+            StatusMessage = GpuOutputStatusText;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            GpuOutputStatusText = $"切换失败：{exception.Message}";
+            ShowStatus(HomeDrawer.GpuOutput, $"切换失败：{exception.Message}", PageStatusKind.Attention);
             StatusMessage = GpuOutputStatusText;
         }
         finally
@@ -4797,6 +4718,11 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(SupportsDiscreteGpuMode));
         OnPropertyChanged(nameof(SupportsIntegratedGpuMode));
         OnPropertyChanged(nameof(IsGpuOutputApplyEnabled));
+        OnPropertyChanged(nameof(HybridGpuModeTag));
+        OnPropertyChanged(nameof(DiscreteGpuModeTag));
+        OnPropertyChanged(nameof(IntegratedGpuModeTag));
+        OnPropertyChanged(nameof(HomeGpuOutputState));
+        NotifyPageHeaderIfOpen(HomeDrawer.GpuOutput);
     }
 
     private static string GpuModeLabel(GpuOutputMode mode) => mode switch
@@ -4856,7 +4782,6 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
                 UpdateFanPoint));
         }
 
-        OnPropertyChanged(nameof(FanCurveLimitText));
         ValidateFanDraft();
     }
 
@@ -5339,14 +5264,14 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             fanReadback = null;
             fanDraft = CreateOemFanReference(key);
             fanDraftsByProfile[key] = fanDraft;
-            FanStatusText = $"{CurrentFanProfileLabel.Replace("当前：", string.Empty)} · 风扇曲线仅供参考";
+            ShowStatus(HomeDrawer.Fan, $"{CurrentFanProfileLabel.Replace("当前：", string.Empty)} · 风扇曲线仅供参考", PageStatusKind.Ready);
             return;
         }
 
         // A custom slot without its own readback has no safe editable baseline.
         fanDraft = null;
         fanReadback = null;
-        FanStatusText = "当前方案的风扇设置待读取，请重新打开风扇调整。";
+        ShowStatus(HomeDrawer.Fan, "当前方案的风扇设置待读取，请重新打开风扇调整。", PageStatusKind.Attention);
         OnPropertyChanged(nameof(CanEditFanSettings));
         OnPropertyChanged(nameof(IsFanApplyEnabled));
     }
@@ -5383,7 +5308,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         IsFanCurveValid = validation.IsValid;
         if (!validation.IsValid && fanDraft is not null)
         {
-            FanStatusText = "曲线校验未通过 · 请检查递增关系与末端 100%";
+            ShowStatus(HomeDrawer.Fan, "曲线校验未通过 · 请检查递增关系与末端 100%", PageStatusKind.Attention);
         }
     }
 

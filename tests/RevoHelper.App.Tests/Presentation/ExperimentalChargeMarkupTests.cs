@@ -8,33 +8,29 @@ public sealed class ExperimentalChargeMarkupTests
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     [Fact]
-    public void ChargeCardUsesOneWayToggleAndOnlyThreeUserCommittedLimitPositions()
+    public void ChargeCardUsesOneWayToggleAndOnlyThreeUserCommittedLimits()
     {
         var document = XDocument.Load(Locate("src", "RevoHelper.App", "MainWindow.xaml"));
         var card = Named(document, "ExperimentalChargeCard");
         Assert.Contains(Named(document, "BatteryDrawerContent").Descendants(), element => element == card);
-        var slider = Named(document, "ExperimentalChargeLimitSlider");
-        Assert.Single(card.Descendants(), element => element.Name.LocalName == "Slider");
-        Assert.Equal("0", (string?)slider.Attribute("Minimum"));
-        Assert.Equal("2", (string?)slider.Attribute("Maximum"));
-        Assert.Equal("1", (string?)slider.Attribute("TickFrequency"));
-        Assert.Equal("True", (string?)slider.Attribute("IsSnapToTickEnabled"));
-        Assert.Contains("SelectedLimitIndex", (string?)slider.Attribute("Value"));
-        Assert.Null(slider.Attribute("ValueChanged"));
-        var ticks = Named(document, "ExperimentalChargeLimitTicks");
-        Assert.Equal("TickBar", ticks.Name.LocalName);
-        Assert.Equal("0", (string?)ticks.Attribute("Minimum"));
-        Assert.Equal("2", (string?)ticks.Attribute("Maximum"));
-        Assert.Equal("1", (string?)ticks.Attribute("TickFrequency"));
-        Assert.Equal("5", (string?)ticks.Attribute("Height"));
-        Assert.Equal("10", (string?)ticks.Attribute("ReservedSpace"));
-        Assert.Equal("ExperimentalChargeLimit_Commit", (string?)slider.Attribute("PreviewMouseLeftButtonUp"));
-        Assert.Equal("ExperimentalChargeLimit_KeyUp", (string?)slider.Attribute("KeyUp"));
+        // A click on a limit applies it, or with the switch off only chooses it; nothing else can start a change.
+        Assert.DoesNotContain(card.Descendants(), element => element.Name.LocalName is "Slider" or "TextBox");
+        var limits = card.Descendants().Where(element => element.Name.LocalName == "RadioButton").ToArray();
+        Assert.Equal(new[] { "0", "1", "2" }, limits.Select(limit => (string?)limit.Attribute("Tag")));
+        Assert.Equal(new[] { "ChargeLimitSixty", "ChargeLimitEighty", "ChargeLimitHundred" }, limits.Select(limit => (string?)limit.Attribute(Xaml + "Name")));
+        Assert.Equal(new[] { "IsSixtySelected", "IsEightySelected", "IsHundredSelected" }.Select(name => $"{{Binding Experiments.Charge.{name}, Mode=OneWay}}"),
+            limits.Select(limit => (string?)limit.Attribute("IsChecked")));
+        Assert.All(limits, limit =>
+        {
+            Assert.Equal("ExperimentalChargeLimit_Click", (string?)limit.Attribute("Click"));
+            Assert.Null(limit.Attribute("Checked"));
+            Assert.Equal("{Binding Experiments.Charge.CanChooseLimit}", (string?)limit.Parent!.Attribute("IsEnabled"));
+        });
         var toggle = Named(document, "ExperimentalChargeToggle");
         Assert.Equal("{Binding Experiments.Charge.CanToggle}", (string?)toggle.Attribute("IsEnabled"));
         Assert.Equal("{Binding Experiments.Charge.IsEnabled, Mode=OneWay}", (string?)toggle.Attribute("IsChecked"));
-        var toggleStyle = Assert.Single(toggle.Descendants(), element => element.Name.LocalName == "Style");
-        Assert.Equal("{StaticResource SettingsToggleStyle}", (string?)toggleStyle.Attribute("BasedOn"));
+        Assert.Equal("{StaticResource SettingsToggleStyle}", (string?)toggle.Attribute("Style"));
+        var toggleStyle = document.Descendants().Single(element => (string?)element.Attribute(Xaml + "Key") == "SettingsToggleStyle");
         var disabledTrigger = Assert.Single(toggleStyle.Descendants(), element => element.Name.LocalName == "Trigger" &&
             (string?)element.Attribute("Property") == "IsEnabled" && (string?)element.Attribute("Value") == "False");
         Assert.Contains(disabledTrigger.Elements(), element => element.Name.LocalName == "Setter" &&
@@ -43,14 +39,12 @@ public sealed class ExperimentalChargeMarkupTests
         Assert.Null(toggle.Attribute("ToolTip"));
         Assert.Equal("{Binding Experiments.Charge.CanUseNativeCareModes}",
             (string?)Named(document, "NativeBatteryCareModes").Attribute("IsEnabled"));
-        Assert.Equal("Wrap", (string?)Named(document, "ExperimentalChargeRiskText").Attribute("TextWrapping"));
-        Assert.Equal("Wrap", (string?)Named(document, "ExperimentalChargeStatusText").Attribute("TextWrapping"));
-        Assert.Contains(Named(document, "ExperimentalChargeRiskText").Ancestors(), element => element.Name.LocalName == "ToolTip");
-        Assert.DoesNotContain(Named(document, "ExperimentalChargeDelayText").Ancestors(), element => element.Name.LocalName == "ToolTip");
-        Assert.Equal("#D9363E", (string?)Named(document, "ExperimentalChargeDelayText").Attribute("Foreground"));
-        Assert.Null(Named(document, "ExperimentalChargeHelpIcon").Attribute("MouseDown"));
-        Assert.Contains(Named(document, "PowerModeFollowHelpTooltip").Descendants(), element =>
-            (string?)element.Attribute("Text") == "{Binding UiCopy.PowerModeFollowHint}");
+        // The status stays in view; the risks and the note about the native modes are in the question mark.
+        Assert.Contains(card.Descendants(), element => element == Named(document, "ExperimentalChargeStatusText"));
+        Assert.Contains(card.Descendants(), element => element == Named(document, "ExperimentalChargeDefaultText"));
+        var help = Named(document, "ExperimentalChargeRow").Descendants().Where(element => element.Name.LocalName == "Binding").Select(element => (string?)element.Attribute("Path"));
+        Assert.Equal(new[] { "UiCopy.ExperimentalChargeRisk", "UiCopy.ExperimentalChargeNativeNotice" }, help);
+        Assert.Equal("{Binding UiCopy.PowerModeFollowHint}", (string?)Named(document, "HighPerformancePowerControlRow").Attribute("Help"));
         Assert.Contains(Named(document, "ExperimentalChargeNoLimitText").Descendants(), element =>
             element.Name.LocalName == "DataTrigger" && (string?)element.Attribute("Value") == "100");
         var handlers = File.ReadAllText(Locate("src", "RevoHelper.App", "MainWindow.ExperimentalCharge.cs"));
@@ -79,10 +73,10 @@ public sealed class ExperimentalChargeMarkupTests
             Assert.Contains(word, LocalizedUiCopy.Chinese.ExperimentalChargeRisk);
         foreach (var word in new[] { "does not change the platform state", "does not affect fans", "never discharged", "30 minutes", "3 days", "Minimizing", "hiding to the tray keeps", "Unplugging", "sleeping", "Actual exit", "not all side effects" })
             Assert.Contains(word, LocalizedUiCopy.English.ExperimentalChargeRisk);
-        Assert.Equal("切换或应用需要几秒钟。", LocalizedUiCopy.Chinese.ExperimentalChargeDelay);
-        Assert.Equal("Switching or applying takes a few seconds.", LocalizedUiCopy.English.ExperimentalChargeDelay);
-        Assert.DoesNotContain("请稍", LocalizedUiCopy.Chinese.ExperimentalChargeDelay);
-        Assert.DoesNotContain("Please wait", LocalizedUiCopy.English.ExperimentalChargeDelay);
+        Assert.StartsWith("切换要几秒；", LocalizedUiCopy.Chinese.ExperimentalChargeDefault);
+        Assert.StartsWith("Takes a few seconds.", LocalizedUiCopy.English.ExperimentalChargeDefault);
+        Assert.DoesNotContain("请稍", LocalizedUiCopy.Chinese.ExperimentalChargeDefault);
+        Assert.DoesNotContain("Please wait", LocalizedUiCopy.English.ExperimentalChargeDefault);
         Assert.Equal("不限制，按原生策略充电", LocalizedUiCopy.Chinese.ExperimentalChargeNoLimit);
         Assert.DoesNotContain("本机验证", LocalizedUiCopy.Chinese.ExperimentalChargeRisk);
         Assert.Equal("Experimental charge limiting is not connected; off by default.",

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using RevoHelper.App.Lifecycle;
 using RevoHelper.Hardware.Windows.BatteryCharge;
 
 namespace RevoHelper.App.Charging;
@@ -27,6 +28,17 @@ public static class HoldChargeHost
     public const string StoppedUnconfirmed = "限充已停止，恢复未确认；固件计时到期后会自行恢复正常充电（通常约 30 分钟，最长 3 天）。";
     public static string StatusPath => Path.Combine(ChargeSessionFiles.Root, "hold-status.json");
     public static bool IsHelper(string[] args) => args.Length > 0 && args[0] == Mode;
+
+    public static ProcessStartInfo StartInfo(string executable, int limit, int owner, long ownerStartTicks)
+    {
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        var info = RunningExecutable.StartInfo(executable,
+            [Mode, limit.ToString(culture), owner.ToString(culture), ownerStartTicks.ToString(culture)]);
+        // Frequent WMI reads leave short-lived wrappers with native resources. Collect them sooner in
+        // this child only. The runtime takes the Gen 0 allocation budget in hexadecimal bytes (2 MiB).
+        info.Environment.TryAdd("DOTNET_GCGen0MaxBudget", "200000");
+        return info;
+    }
 
     /// <summary>The worker process's charge limit, on a thread of its own (see <see cref="HoldChargeWorkerThread"/>).</summary>
     public static HoldChargeWorkerThread StartThread(string[] args, Action<int> finished)

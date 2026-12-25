@@ -1,6 +1,9 @@
+using System.ComponentModel;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using RevoHelper.App.Diagnostics;
 using RevoHelper.App.Presentation;
 using RevoHelper.App.Settings;
@@ -38,6 +41,10 @@ public partial class App : Application
     private CancellationTokenSource? oemStatusCancellation;
     private Task? oemStatusTask;
     private SystemTrayController? systemTrayController;
+    private DisplayWakeListener? displayWake;
+    // A monitor overlay can be WPF's first window on a tray launch.
+    private MainWindow? HomeWindow => MainWindow as MainWindow;
+    internal string? SelectedTheme => mainViewModel?.SelectedUiThemeCode;
     private MainWindowViewModel? mainViewModel;
     private ApplicationInstanceGuard? instanceGuard;
     private MachineIdentity? capabilityIdentity;
@@ -210,7 +217,7 @@ public partial class App : Application
 
         RuntimeDiagnosticLog.Write("startup", $"version={typeof(App).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}");
         // Task Manager's figure, split up on the machine itself (memory-main.log beside runtime.log).
-        _ = MemoryDiagnostics.LogAsync("main", () => MainWindow switch
+        _ = MemoryDiagnostics.LogAsync("main", () => HomeWindow switch
         {
             null => "window=none",
             { IsVisible: false } => "window=hidden",
@@ -366,22 +373,48 @@ public partial class App : Application
                 amdCurveJournal,
                 amdCurveSessionId),
             amdCurveSession: amdCurveSession);
-        var window = new MainWindow(viewModel);
         mainViewModel = viewModel;
+        // The overlay can open and close before the first tray click. Its lifetime must not
+        // decide whether the controllers, the charge session and the tray stay alive.
+        if (launchedFromWindowsStartup) ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        var displayUpdates = new LatestValueDispatcher<RevoHelper.Core.Telemetry.HardwareTelemetrySnapshot>(
+            action => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, action),
+            viewModel.ApplyTelemetry);
+        displayUpdates.SetPresentationEnabled(false);
+        var home = new Lazy<MainWindow>(() =>
+        {
+            var window = new MainWindow(viewModel);
+            MainWindow = window;
+            void UpdateVisibility() => displayUpdates.SetPresentationEnabled(
+                window.IsVisible && window.WindowState != WindowState.Minimized);
+            window.IsVisibleChanged += (_, _) => UpdateVisibility();
+            window.StateChanged += (_, _) => UpdateVisibility();
+            return window;
+        }, LazyThreadSafetyMode.PublicationOnly);
+        // Display wake notifications must work even when the home window has never been created.
+        displayWake = DisplayWakeListener.Start(() => Dispatcher.BeginInvoke(() =>
+        {
+            if (!isExiting) _ = viewModel.OnDesktopReturnAsync("display on");
+        }));
         // After sign-in the official service starts its tray later than RevoHelper. A manual start
         // only closes what ran before the conflict check, to keep RevoHelper light.
         if (startupFrontendWatch is not null) viewModel.StartOfficialConsoleWatch(startupFrontendWatch);
         // Started by hand before the official service is up: that service opens its tray once it starts.
         else if (officialService.Missing) viewModel.WatchOfficialTrayAgain("a start before the official service");
 
-        MainWindow = window;
         performanceMonitor = new PerformanceMonitorController(Path.Combine(settingsDirectory, "performance-monitor.json"), viewModel.Monitor);
-        performanceMonitor.SettingsRequested += () => ShowPerformanceMonitorSettings(window);
+        performanceMonitor.SettingsRequested += () => ShowPerformanceMonitorSettings(home.Value);
+        UpdateRendering(viewModel.Monitor);
+        viewModel.Monitor.PropertyChanged += MonitorPropertyChanged;
         capabilityIdentity = dashboard.Identity;
         capabilityInventory = UnprobedOemInventory();
         capabilityCpuBackends = new WindowsCpuBackendProbe().Probe(dashboard.Identity.Cpu);
         RefreshRuntimeCapabilities(viewModel);
-        window.Show();
+        if (!launchedFromWindowsStartup || manualChargeLimit is not null)
+        {
+            var window = home.Value;
+            window.Show();
+        }
         if (manualChargeLimit is int manualLimit)
             _ = ApplyExplicitChargeLaunchAsync(viewModel, manualLimit);
         viewModel.CapabilityRecheckRequested += () =>
@@ -394,16 +427,12 @@ public partial class App : Application
         StartConflictServiceDetection(viewModel);
         StartFollowingMovedExecutable(startupRegistration);
         StartDeferredHardwareDiscovery(viewModel);
-        systemTrayController = new(window, viewModel);
-        if (launchedFromWindowsStartup)
-        {
-            window.Hide();
-        }
+        systemTrayController = new(home, viewModel);
         lastPowerLineStatus = System.Windows.Forms.SystemInformation.PowerStatus.PowerLineStatus;
         SystemEvents.PowerModeChanged += SystemEvents_PowerModeChanged;
         SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
 
-        StartTelemetry(viewModel);
+        StartTelemetry(viewModel, displayUpdates);
         StartOemStatus(viewModel);
         _ = viewModel.TryAutoConnectLiquidCoolingAsync(CancellationToken.None);
         _ = viewModel.MonitorLiquidCoolingAsync(applicationLifetime.Token);
@@ -660,6 +689,21 @@ public partial class App : Application
         _ = directBackendProbe.StartAsync(cpu);
     }
 
+    // Set the process preference before the first window. Changing only the window's rendering
+    // target leaves WPF's shared graphics resources allocated. Let the overlay use acceleration
+    // when enabled, including when launched directly into the tray.
+    private static void UpdateRendering(PerformanceMonitorPanelViewModel monitor)
+    {
+        var mode = monitor.IsEnabled ? RenderMode.Default : RenderMode.SoftwareOnly;
+        if (RenderOptions.ProcessRenderMode != mode) RenderOptions.ProcessRenderMode = mode;
+    }
+
+    private static void MonitorPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (sender is PerformanceMonitorPanelViewModel monitor && e.PropertyName == nameof(monitor.IsEnabled))
+            UpdateRendering(monitor);
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         if (previewOnly) { base.OnExit(e); return; }
@@ -669,6 +713,7 @@ public partial class App : Application
         applicationLifetime.Cancel();
         hardwareDiscovery?.Dispose();
         directBackendProbe?.Dispose();
+        if (mainViewModel is not null) mainViewModel.Monitor.PropertyChanged -= MonitorPropertyChanged;
         performanceMonitor?.CloseWindows();
         mainViewModel?.BeginShutdown();
         // A tray exit has already waited, for as long as it took, for the performance change
@@ -685,6 +730,7 @@ public partial class App : Application
         if (!performanceQuiet)
             RuntimeDiagnosticLog.Write("exit-recovery",
                 "A performance change was still running at exit: frequency and Boost restores skipped with their records kept for the next start; the direct PL override was not undone.");
+        displayWake?.Dispose();
         systemTrayController?.Dispose();
         SystemEvents.PowerModeChanged -= SystemEvents_PowerModeChanged;
         SystemEvents.SessionSwitch -= SystemEvents_SessionSwitch;
@@ -746,19 +792,9 @@ public partial class App : Application
         base.OnExit(e);
     }
 
-    private void StartTelemetry(MainWindowViewModel viewModel)
+    private void StartTelemetry(MainWindowViewModel viewModel,
+        LatestValueDispatcher<RevoHelper.Core.Telemetry.HardwareTelemetrySnapshot> displayUpdates)
     {
-        var displayUpdates = new LatestValueDispatcher<RevoHelper.Core.Telemetry.HardwareTelemetrySnapshot>(
-            action => Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, action),
-            viewModel.ApplyTelemetry);
-        if (MainWindow is { } window)
-        {
-            void UpdateVisibility() => displayUpdates.SetPresentationEnabled(
-                window.IsVisible && window.WindowState != WindowState.Minimized);
-            window.IsVisibleChanged += (_, _) => UpdateVisibility();
-            window.StateChanged += (_, _) => UpdateVisibility();
-            UpdateVisibility();
-        }
         telemetrySource = new LibreHardwareTelemetrySource(diagnostic: RuntimeDiagnosticLog.Write);
         telemetryCancellation = new CancellationTokenSource();
         var pump = new TelemetryPump(telemetrySource, TimeSpan.FromSeconds(1));
@@ -769,6 +805,8 @@ public partial class App : Application
                 performanceMonitor?.Publish(snapshot);
                 displayUpdates.Publish(snapshot);
                 _ = experiments?.ObserveAsync(snapshot);
+                if (viewModel.IsOfficeDue(snapshot))
+                    Dispatcher.BeginInvoke(() => { if (!isExiting) _ = viewModel.SwitchToOfficeWhenIdleAsync(); });
                 return ValueTask.CompletedTask;
             },
             exception =>
@@ -819,7 +857,7 @@ public partial class App : Application
                     {
                         case OemCpuStatusUpdate cpu:
                             viewModel.ApplyOemCpuStatus(cpu.Status,
-                                MainWindow is { IsVisible: true, WindowState: not WindowState.Minimized });
+                                HomeWindow is { IsVisible: true, WindowState: not WindowState.Minimized });
                             break;
                         case OemFanTableUpdate fan:
                             viewModel.ApplyFanTable(fan.Table);

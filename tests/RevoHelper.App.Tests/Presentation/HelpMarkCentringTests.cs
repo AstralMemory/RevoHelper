@@ -44,8 +44,8 @@ public sealed class HelpMarkCentringTests
                 host.SetValue(TextElement.FontFamilyProperty, window.FontFamily);
                 host.Resources.MergedDictionaries.Add(window.Resources);
                 VisualTreeHelper.SetRootDpi(host, new DpiScale(scale, scale));
-                host.Measure(new Size(580, 550));
-                host.Arrange(new Rect(0, 0, 580, 550));
+                host.Measure(new Size(580, WindowScaleGeometry.LogicalHeight));
+                host.Arrange(new Rect(0, 0, 580, WindowScaleGeometry.LogicalHeight));
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                 host.UpdateLayout();
 
@@ -53,10 +53,11 @@ public sealed class HelpMarkCentringTests
                 var text = Assert.IsType<TextBlock>(mark.Child);
                 // Only the "?" counts as ink.
                 mark.BorderBrush = Brushes.Transparent;
+                mark.Background = Brushes.White;
                 host.UpdateLayout();
                 var width = (int)Math.Round(mark.ActualWidth * scale);
                 var height = (int)Math.Round(mark.ActualHeight * scale);
-                var page = new RenderTargetBitmap((int)Math.Ceiling(580 * scale), (int)Math.Ceiling(550 * scale),
+                var page = new RenderTargetBitmap((int)Math.Ceiling(580 * scale), (int)Math.Ceiling(WindowScaleGeometry.LogicalHeight * scale),
                     96 * scale, 96 * scale, PixelFormats.Pbgra32);
                 page.Render(host);
                 var origin = mark.TransformToAncestor(host).Transform(new Point());

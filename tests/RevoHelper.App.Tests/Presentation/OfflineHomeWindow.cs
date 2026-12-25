@@ -30,7 +30,7 @@ internal static class OfflineHomeWindow
         var host = new Border { Child = viewport, DataContext = vm };
         TextElement.SetFontFamily(host, window.FontFamily);
         host.Resources.MergedDictionaries.Add(window.Resources);
-        var size = new Size(580, 550);
+        var size = new Size(580, WindowScaleGeometry.LogicalHeight);
         host.Measure(size);
         host.Arrange(new Rect(size));
         Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);

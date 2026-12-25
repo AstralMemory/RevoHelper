@@ -5,6 +5,7 @@ using RevoHelper.App.Settings;
 using RevoHelper.Core.Monitoring;
 using RevoHelper.Core.Telemetry;
 using RevoHelper.Hardware.Windows.Monitoring;
+using RevoHelper.Hardware.Windows.Telemetry;
 
 namespace RevoHelper.App.Monitoring;
 
@@ -16,6 +17,8 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
     private readonly IManualFrameTargetResolver manualTargets;
     private readonly IProcessTargetProvider targets;
     private readonly IFrameRateSource frameSource;
+    private readonly Func<MemoryReading?> memoryReader;
+    private readonly Func<IntPtr, bool?> isFullScreen;
     private readonly DispatcherTimer timer;
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private PerformanceMonitorSettings preferences;
@@ -30,9 +33,12 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
 
     public PerformanceMonitorController(string path, PerformanceMonitorPanelViewModel panel,
         IFrameRateSource? frameSource = null, IManualFrameTargetResolver? manualTargets = null,
-        IProcessTargetProvider? targets = null)
+        IProcessTargetProvider? targets = null, Func<MemoryReading?>? memoryReader = null,
+        Func<IntPtr, bool?>? isFullScreen = null)
     {
         this.panel = panel;
+        this.memoryReader = memoryReader ?? WindowsSystemStatusReader.ReadMemory;
+        this.isFullScreen = isFullScreen ?? FullScreenWatch.OnWindows().IsFullScreen;
         store = new(path);
         preferences = store.Load();
         programs = new(Path.Combine(Path.GetDirectoryName(path) ?? "", "monitor-programs.json"));
@@ -64,7 +70,10 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         if (closing) return;
         var before = preferences;
         Change(requested);
-        if (before.SizePreset != preferences.SizePreset || before.PositionPreset != preferences.PositionPreset)
+        // A new layout or set of readings is shown at once, not at the next half-second refresh.
+        if (before.Layout != preferences.Layout || before.OnlyInFullScreen != preferences.OnlyInFullScreen ||
+            !before.Items.SetEquals(preferences.Items)) Refresh();
+        if (before.SizePreset != preferences.SizePreset || before.Place != preferences.Place)
             monitor?.PlaceOnScreen(preferences);
         if (before.Enabled != preferences.Enabled) _ = SetEnabledAsync(preferences.Enabled);
     }
@@ -72,9 +81,13 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
     private void Change(PerformanceMonitorSettings value)
     {
         preferences = value.Normalize();
-        try { store.Save(preferences); }
+        try
+        {
+            store.Save(preferences);
+            panel.ReportProblem("");
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        { panel.ReportStatus("设置暂未保存：" + error.Message); }
+        { panel.ReportProblem("设置暂未保存：" + error.Message); }
         panel.ApplyPreferences(preferences);
         monitor?.ApplyPreferences(preferences);
     }
@@ -105,7 +118,7 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
             panel.ReplacePrograms(programs.Load(), selected.Id);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-        { panel.ReportStatus("程序记录暂未保存：" + error.Message); }
+        { panel.ReportProblem("程序记录暂未保存：" + error.Message); }
     }
 
     private void AddProgram(string executablePath)
@@ -122,7 +135,7 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-        { panel.ReportStatus("未能添加程序：" + error.Message); }
+        { panel.ReportProblem("未能添加程序：" + error.Message); }
     }
 
     private void RemoveProgram(string id)
@@ -135,7 +148,7 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
             if (panel.IsManual) { UpdateManualTarget(force: true); Refresh(); }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-        { panel.ReportStatus("未能移除记录：" + error.Message); }
+        { panel.ReportProblem("未能移除记录：" + error.Message); }
     }
 
     private void UpdateManualTarget(bool force = false)
@@ -170,11 +183,9 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
                 {
                     monitor = new();
                     monitor.ApplyPreferences(preferences);
-                    monitor.SetReadings(MonitorLineFormatter.Format(Volatile.Read(ref hardware), null));
                     monitor.SettingsRequested += () => SettingsRequested?.Invoke();
                     monitor.HideRequested += () => OnPreferencesChanged(preferences with { Enabled = false });
-                    monitor.PositionSaved += (x, y) => Change(preferences with
-                        { Left = x, Top = y, PositionPreset = MonitorPositionPreset.Custom });
+                    monitor.PositionSaved += (x, y) => Change(preferences.WithPlace(new(MonitorPositionPreset.Custom, x, y)));
                     var openedWindow = monitor;
                     monitor.Closed += (_, _) =>
                     {
@@ -184,8 +195,7 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
                             OnPreferencesChanged(preferences with { Enabled = false });
                         }
                     };
-                    monitor.Show();
-                    monitor.PlaceOnScreen(preferences);
+                    ShowReadings(monitor, null);
                 }
                 UpdateManualTarget(force: true);
                 timer.Start();
@@ -200,7 +210,7 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
             Refresh();
         }
         catch (Exception error)
-        { panel.ReportStatus("监控暂不可用：" + error.Message); }
+        { panel.ReportProblem("监控暂不可用：" + error.Message); }
         finally { lifecycle.Release(); }
     }
 
@@ -209,14 +219,41 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         if (closing) return;
         UpdateManualTarget();
         var fps = frameSource.GetSnapshot();
+        if (monitor is not null) ShowReadings(monitor, fps);
+        panel.ApplyFrameRateStatus(fps);
+    }
+
+    /// <summary>Puts the latest readings on screen. Wanted only in full screen, the window hides while no program fills
+    /// the screen; the frame rate is still measured then, so it is there as soon as the game is.</summary>
+    private void ShowReadings(PerformanceMonitorWindow window, FrameRateSnapshot? fps)
+    {
+        if (preferences.OnlyInFullScreen && !(isFullScreen(window.Handle) ?? window.IsVisible))
+        {
+            window.Hide();
+            return;
+        }
+        window.SetView(Compose(fps));
+        window.Appear();
+        window.KeepAboveForeground();
+    }
+
+    /// <summary>The readings the user chose, in their layout. Memory is read only while it is shown.</summary>
+    private MonitorView Compose(FrameRateSnapshot? fps)
+    {
+        var items = preferences.Items;
         var sample = Volatile.Read(ref hardware);
         if (sample is not null && DateTimeOffset.UtcNow - sample.CapturedAt > TimeSpan.FromSeconds(4)) sample = null;
         var temperature = Volatile.Read(ref oemCpuTemperature);
         var fallback = temperature is not null && DateTimeOffset.UtcNow - temperature.CapturedAt <= TimeSpan.FromSeconds(5)
             ? (double?)temperature.Value : null;
-        monitor?.SetReadings(MonitorLineFormatter.Format(sample, fps.FramesPerSecond, fallback));
-        monitor?.KeepAboveForeground();
-        panel.ApplyFrameRateStatus(fps);
+        MemoryReading? memory = null;
+        if (items.Contains(MonitorItem.MemoryUsed) || items.Contains(MonitorItem.MemoryPercent))
+        {
+            try { memory = memoryReader(); }
+            catch (Exception) { memory = null; }
+        }
+        return MonitorLineFormatter.Build(new(sample, fps?.FramesPerSecond, fps?.OnePercentLowFramesPerSecond, memory, fallback),
+            items, preferences.Layout);
     }
 
     public void CloseWindows()

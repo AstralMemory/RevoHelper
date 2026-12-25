@@ -19,7 +19,8 @@ public static class WindowsSystemStatusReader
         return new(ReadMemory(), power, mayShowDischarge ? ReadBatteryState() : null);
     }
 
-    private static MemoryReading? ReadMemory()
+    /// <summary>Physical memory alone, for the performance monitor: one kernel32 call.</summary>
+    public static MemoryReading? ReadMemory()
     {
         var status = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
         return GlobalMemoryStatusEx(ref status) ? new MemoryReading(status.TotalPhys, status.AvailPhys) : null;

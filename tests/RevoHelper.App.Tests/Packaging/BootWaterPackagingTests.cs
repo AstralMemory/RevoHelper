@@ -90,8 +90,8 @@ public sealed class BootWaterPackagingTests
     public void WaterCoolingDrawer_PresentsPreLoginInstallAsSupportedBetaFeature()
     {
         var xaml = File.ReadAllText(Locate("src", "RevoHelper.App", "MainWindow.xaml"));
-        Assert.Contains("登录前自动连接", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("登录前自动连接 · 实验", xaml, StringComparison.Ordinal);
+        Assert.Contains("开机登录前就连接", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("开机登录前就连接 · 实验", xaml, StringComparison.Ordinal);
     }
 
     private static string Locate(params string[] relativePath)

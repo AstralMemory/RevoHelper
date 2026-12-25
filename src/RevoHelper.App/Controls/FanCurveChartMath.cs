@@ -52,71 +52,17 @@ public static class FanCurveChartMath
             .index;
     }
 
-    public static IReadOnlyList<double> CreateTemperatureTicks(
-        IEnumerable<double> temperatures,
-        int divisions)
+    /// <summary>
+    /// The temperature axis: 30 to 100 °C in steps of 10, reaching further only when a point lies beyond it. It stays
+    /// the same while points are dragged and while the current temperature moves.
+    /// </summary>
+    public static IReadOnlyList<double> TemperatureTicks(IEnumerable<double> temperatures)
     {
-        var values = temperatures
-            .Where(double.IsFinite)
-            .ToArray();
-        return values.Length == 0
-            ? []
-            : CreateTemperatureTicks(values.Min(), values.Max(), divisions, minimumVisibleTemperature: null);
-    }
-
-    public static IReadOnlyList<double> CreateTemperatureTicks(
-        IEnumerable<double> temperatures,
-        int divisions,
-        double minimumVisibleTemperature)
-    {
-        var values = temperatures
-            .Where(double.IsFinite)
-            .ToArray();
-        return values.Length == 0
-            ? []
-            : CreateTemperatureTicks(values.Min(), values.Max(), divisions, minimumVisibleTemperature);
-    }
-
-    public static IReadOnlyList<double> CreateTemperatureTicks(
-        double minimumTemperature,
-        double maximumTemperature,
-        int divisions)
-    {
-        return CreateTemperatureTicks(
-            valuesMinimum: minimumTemperature,
-            valuesMaximum: maximumTemperature,
-            divisions: divisions,
-            minimumVisibleTemperature: null);
-    }
-
-    private static IReadOnlyList<double> CreateTemperatureTicks(
-        double valuesMinimum,
-        double valuesMaximum,
-        int divisions,
-        double? minimumVisibleTemperature)
-    {
-        if (divisions < 1 || !double.IsFinite(valuesMinimum) || !double.IsFinite(valuesMaximum))
-        {
-            return [];
-        }
-
-        var lower = Math.Ceiling(Math.Min(valuesMinimum, valuesMaximum) / 10d) * 10d;
-        if (minimumVisibleTemperature is { } floor && double.IsFinite(floor))
-        {
-            lower = Math.Max(lower, Math.Ceiling(floor / 10d) * 10d);
-        }
-
-        var upper = Math.Ceiling(Math.Max(valuesMinimum, valuesMaximum) / 10d) * 10d;
-        if (upper <= lower)
-        {
-            upper = lower + 10d;
-        }
-
-        var step = Math.Max(10d, Math.Ceiling(((upper - lower) / divisions) / 10d) * 10d);
-        upper = lower + (step * divisions);
-
-        return Enumerable.Range(0, divisions + 1)
-            .Select(index => lower + ((upper - lower) * index / divisions))
-            .ToArray();
+        var values = temperatures.Where(double.IsFinite).ToArray();
+        if (values.Length == 0) return [];
+        var lower = Math.Min(30, Math.Floor(values.Min() / 10) * 10);
+        var upper = Math.Max(100, Math.Ceiling(values.Max() / 10) * 10);
+        var step = upper - lower > 80 ? 20 : 10;
+        return Enumerable.Range(0, (int)Math.Ceiling((upper - lower) / step) + 1).Select(index => lower + index * step).ToArray();
     }
 }

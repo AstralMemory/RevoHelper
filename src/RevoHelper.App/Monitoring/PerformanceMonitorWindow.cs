@@ -2,7 +2,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Effects;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
@@ -14,9 +13,8 @@ namespace RevoHelper.App.Monitoring;
 public sealed class PerformanceMonitorWindow : Window
 {
     private readonly Border surface;
-    private readonly StackPanel row;
-    private string rendered = "";
-    private readonly Dictionary<string, Brush> brushes = new(StringComparer.Ordinal);
+    private readonly MonitorGridRenderer renderer = new();
+    private MonitorView? view;
     private PerformanceMonitorSettings currentPreferences = new();
     private bool placing;
     private bool dragging;
@@ -39,8 +37,7 @@ public sealed class PerformanceMonitorWindow : Window
         ShowInTaskbar = false;
         ShowActivated = false;
         Topmost = true;
-        row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        surface = new Border { Padding = new Thickness(7, 4, 7, 4), Child = row };
+        surface = new Border { Padding = SurfacePadding, Child = renderer.Grid };
         Content = surface;
         var menu = new ContextMenu();
         var settings = new MenuItem { Header = "监控设置…" };
@@ -54,8 +51,8 @@ public sealed class PerformanceMonitorWindow : Window
             var english = UiLanguageService.Current.Code == "en-US";
             settings.Header = english ? "Monitor settings…" : "监控设置…";
             hide.Header = english ? "Turn off performance monitor" : "关闭性能监控";
-            if (Application.Current?.MainWindow?.DataContext is MainWindowViewModel viewModel)
-                AppTheme.Apply(menu.Resources, viewModel.SelectedUiThemeCode);
+            if (Application.Current is App { SelectedTheme: { } theme })
+                AppTheme.Apply(menu.Resources, theme);
             menu.SetResourceReference(BackgroundProperty, "SurfaceBrush");
             menu.SetResourceReference(ForegroundProperty, "TextBrush");
         };
@@ -66,10 +63,11 @@ public sealed class PerformanceMonitorWindow : Window
                 & (TransparentStyle | NoActivateStyle);
             ApplyInputMode();
         };
+        // A preset keeps its edge or center as the readings change width. A dragged position keeps its saved corner,
+        // moved in only as far as needed to stay on screen, as when a taller layout is chosen near the bottom.
         SizeChanged += (_, _) =>
         {
-            if (IsLoaded && !placing && !dragging && currentPreferences.PositionPreset != MonitorPositionPreset.Custom)
-                PlaceOnScreen(currentPreferences);
+            if (IsLoaded && !placing && !dragging) PlaceOnScreen(currentPreferences);
         };
         MouseLeftButtonDown += (_, args) =>
         {
@@ -79,8 +77,7 @@ public sealed class PerformanceMonitorWindow : Window
             {
                 dragging = true;
                 DragMove();
-                currentPreferences = currentPreferences with
-                { Left = Left, Top = Top, PositionPreset = MonitorPositionPreset.Custom };
+                currentPreferences = currentPreferences.WithPlace(new(MonitorPositionPreset.Custom, Left, Top));
                 PositionSaved?.Invoke(Left, Top);
             }
             catch (InvalidOperationException) { }
@@ -92,15 +89,41 @@ public sealed class PerformanceMonitorWindow : Window
     {
         preferences = preferences.Normalize();
         currentPreferences = preferences;
-        Topmost = preferences.AlwaysOnTop;
+        Topmost = preferences.StaysOnTop;
         FontFamily = new FontFamily("Microsoft YaHei");
         FontWeight = FontWeights.Bold;
-        FontSize = preferences.SizePreset switch { 0 => 10, 1 => 12, 2 => 15, 3 => 18, _ => 21 };
-        surface.Background = new SolidColorBrush(Color.FromArgb((byte)Math.Round(preferences.BackgroundOpacity * 255), 0, 0, 0));
+        var size = FontSizeOf(preferences);
+        if (FontSize != size)
+        {
+            FontSize = size;
+            renderer.Reset();
+            if (view is not null) SetView(view);
+        }
+        surface.Background = BackgroundOf(preferences);
         IsHitTestVisible = !preferences.IsPositionLocked;
         Focusable = !preferences.IsPositionLocked;
         ApplyInputMode();
         if (IsLoaded) PlaceOnScreen(preferences);
+    }
+
+    // The look the preview on the settings page shares.
+    internal static readonly Thickness SurfacePadding = new(7, 4, 7, 4);
+    internal static double FontSizeOf(PerformanceMonitorSettings preferences) =>
+        preferences.SizePreset switch { < 0 => 8, 0 => 10, 1 => 12, 2 => 15, 3 => 18, _ => 21 };
+    internal static Brush BackgroundOf(PerformanceMonitorSettings preferences) =>
+        new SolidColorBrush(Color.FromArgb((byte)Math.Round(preferences.BackgroundOpacity * 255), 0, 0, 0));
+
+    /// <summary>Its window handle; zero until it is shown for the first time.</summary>
+    public IntPtr Handle => new WindowInteropHelper(this).Handle;
+
+    /// <summary>Shows the window in its place. The program in front keeps the focus.</summary>
+    public void Appear()
+    {
+        if (IsVisible) return;
+        // Shown before, it can move first; until then it has no size to place.
+        if (IsLoaded) PlaceOnScreen(currentPreferences);
+        Show();
+        PlaceOnScreen(currentPreferences);
     }
 
     public void PlaceOnScreen(PerformanceMonitorSettings preferences)
@@ -115,15 +138,16 @@ public sealed class PerformanceMonitorWindow : Window
             var width = double.IsFinite(ActualWidth) && ActualWidth > 0 ? ActualWidth : 1000;
             var height = double.IsFinite(ActualHeight) && ActualHeight > 0 ? ActualHeight : 32;
             var dpi = VisualTreeHelper.GetDpi(this);
-            var area = currentPreferences.Left is double x && currentPreferences.Top is double y
+            var place = currentPreferences.Place;
+            var area = place.Left is double x && place.Top is double y
                 ? System.Windows.Forms.Screen.AllScreens.FirstOrDefault(screen => screen.WorkingArea.Contains(
                     (int)(x * dpi.DpiScaleX), (int)(y * dpi.DpiScaleY))) : null;
             if (area is not null)
                 bounds = new Rect(area.WorkingArea.X / dpi.DpiScaleX, area.WorkingArea.Y / dpi.DpiScaleY,
                     area.WorkingArea.Width / dpi.DpiScaleX, area.WorkingArea.Height / dpi.DpiScaleY);
-            var custom = currentPreferences.Left is double savedX && currentPreferences.Top is double savedY
+            var custom = place.Left is double savedX && place.Top is double savedY
                 ? new Point(savedX, savedY) : (Point?)null;
-            var point = MonitorPlacement.Calculate(bounds, new(width, height), currentPreferences.PositionPreset, custom);
+            var point = MonitorPlacement.Calculate(bounds, new(width, height), place.Preset, custom);
             Left = point.X;
             Top = point.Y;
         }
@@ -157,7 +181,7 @@ public sealed class PerformanceMonitorWindow : Window
     /// </summary>
     public void KeepAboveForeground()
     {
-        if (!currentPreferences.AlwaysOnTop || !IsVisible || dragging || ContextMenu is { IsOpen: true }) return;
+        if (!currentPreferences.StaysOnTop || !IsVisible || dragging || ContextMenu is { IsOpen: true }) return;
         var handle = new WindowInteropHelper(this).Handle;
         var foreground = GetForegroundWindow();
         if (handle == IntPtr.Zero || foreground == IntPtr.Zero || foreground == handle) return;
@@ -185,29 +209,14 @@ public sealed class PerformanceMonitorWindow : Window
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
-    public void SetReadings(IReadOnlyList<MonitorTextRun> runs)
+    /// <summary>The original one-line bar.</summary>
+    public void SetReadings(IReadOnlyList<MonitorTextRun> runs) =>
+        SetView(new(MonitorLayout.Horizontal, runs.Count == 0 ? [] : [new MonitorCell(0, 0, runs)]));
+
+    public void SetView(MonitorView value)
     {
-        var signature = string.Concat(runs.Select(run => run.Color + run.Text));
-        if (signature == rendered) return;
-        rendered = signature;
-        while (row.Children.Count > runs.Count) row.Children.RemoveAt(row.Children.Count - 1);
-        for (var index = 0; index < runs.Count; index++)
-        {
-            if (index == row.Children.Count) row.Children.Add(new TextBlock
-            {
-                VerticalAlignment = VerticalAlignment.Center,
-                Effect = new DropShadowEffect { Color = Colors.Black, BlurRadius = 1, ShadowDepth = 1, Opacity = 0.8 }
-            });
-            var text = (TextBlock)row.Children[index];
-            text.Text = runs[index].Text;
-            if (!brushes.TryGetValue(runs[index].Color, out var brush))
-            {
-                brush = (Brush)new BrushConverter().ConvertFromString(runs[index].Color)!;
-                if (brush.CanFreeze) brush.Freeze();
-                brushes.Add(runs[index].Color, brush);
-            }
-            text.Foreground = brush;
-        }
+        view = value;
+        renderer.Show(value, FontSize);
     }
 }
 

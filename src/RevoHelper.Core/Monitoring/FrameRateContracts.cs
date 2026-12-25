@@ -21,12 +21,15 @@ public enum FrameRateStatus
     Unavailable
 }
 
+/// <param name="OnePercentLowFramesPerSecond">The rate of the slowest 1% of frames in the last
+/// <see cref="FrameRateAccumulator.LowWindowSeconds"/> seconds; null until enough frames arrived.</param>
 public sealed record FrameRateSnapshot(
     ProcessTarget? Target,
     double? FramesPerSecond,
     DateTimeOffset ObservedAtUtc,
     FrameRateStatus Status,
-    string? Detail = null);
+    string? Detail = null,
+    double? OnePercentLowFramesPerSecond = null);
 
 public interface IFrameRateSource : IAsyncDisposable
 {

@@ -65,7 +65,8 @@ public sealed class LightingColorChipVisualTests
                         Style = actualStyle,
                         Background = (Brush)new BrushConverter().ConvertFromString((string)chip.Attribute("Tag")!)!,
                         Width = 60,
-                        Height = 30
+                        Height = 30,
+                        Margin = default
                     };
                     if (name == "Pressed") button.Press();
                     if (name == "Disabled") button.IsEnabled = false;

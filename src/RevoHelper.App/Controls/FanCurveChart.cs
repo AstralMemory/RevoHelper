@@ -10,9 +10,8 @@ namespace RevoHelper.App.Controls;
 
 public sealed class FanCurveChart : FrameworkElement
 {
-    private const double PlotPadding = 26;
-    private const int AxisDivisions = 5;
-    private const double MinimumVisibleTemperature = 40;
+    private const double PlotPadding = 28;
+    private const int DutyDivisions = 5;
     private IReadOnlyList<FanCurvePointViewModel> points = [];
     private INotifyCollectionChanged? observedCollection;
     private FanCurvePointViewModel? draggedPoint;
@@ -44,6 +43,11 @@ public sealed class FanCurveChart : FrameworkElement
     public static readonly DependencyProperty AxisTextBrushProperty = DependencyProperty.Register(
         nameof(AxisTextBrush), typeof(Brush), typeof(FanCurveChart),
         new FrameworkPropertyMetadata(new SolidColorBrush(Color.FromRgb(112, 128, 149)), FrameworkPropertyMetadataOptions.AffectsRender));
+
+    /// <summary>The temperature this fan follows now, drawn as a dashed line; null draws none.</summary>
+    public static readonly DependencyProperty CurrentTemperatureProperty = DependencyProperty.Register(
+        nameof(CurrentTemperature), typeof(double?), typeof(FanCurveChart),
+        new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
     public FanCurveChart()
     {
@@ -89,6 +93,12 @@ public sealed class FanCurveChart : FrameworkElement
         set => SetValue(AxisTextBrushProperty, value);
     }
 
+    public double? CurrentTemperature
+    {
+        get => (double?)GetValue(CurrentTemperatureProperty);
+        set => SetValue(CurrentTemperatureProperty, value);
+    }
+
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
@@ -96,16 +106,15 @@ public sealed class FanCurveChart : FrameworkElement
             SurfaceBrush,
             new Pen(BorderBrush, 1),
             new Rect(0.5, 0.5, Math.Max(0, ActualWidth - 1), Math.Max(0, ActualHeight - 1)),
-            10,
-            10);
+            12,
+            12);
 
         if (ActualWidth <= PlotPadding * 2 || ActualHeight <= PlotPadding * 2)
         {
             return;
         }
 
-        var temperatureTicks = FanCurveChartMath.CreateTemperatureTicks(
-            points.Select(point => (double)point.UpTemperatureC), AxisDivisions, MinimumVisibleTemperature);
+        var temperatureTicks = TemperatureTicks();
         if (temperatureTicks.Count == 0)
         {
             return;
@@ -153,6 +162,8 @@ public sealed class FanCurveChart : FrameworkElement
         var curvePen = new Pen(accent, 2);
         drawingContext.DrawGeometry(null, curvePen, curve);
 
+        DrawCurrentTemperature(drawingContext, temperatureTicks);
+        DrawDutyLabels(drawingContext, projected, accent);
         for (var index = 0; index < projected.Count; index++)
         {
             var fillBrush = ReferenceEquals(points[index], draggedPoint) ? accent : SurfaceBrush;
@@ -260,10 +271,12 @@ public sealed class FanCurveChart : FrameworkElement
         }
     }
 
+    private IReadOnlyList<double> TemperatureTicks() =>
+        FanCurveChartMath.TemperatureTicks(points.Select(point => (double)point.UpTemperatureC));
+
     private IReadOnlyList<Point> ProjectPoints()
     {
-        var temperatureTicks = FanCurveChartMath.CreateTemperatureTicks(
-            points.Select(point => (double)point.UpTemperatureC), AxisDivisions, MinimumVisibleTemperature);
+        var temperatureTicks = TemperatureTicks();
         if (temperatureTicks.Count == 0)
         {
             return [];
@@ -292,19 +305,66 @@ public sealed class FanCurveChart : FrameworkElement
         for (var index = 0; index < temperatureTicks.Count; index++)
         {
             var x = left + ((right - left) * index / (temperatureTicks.Count - 1d));
-            var y = top + ((bottom - top) * index / (temperatureTicks.Count - 1d));
             drawingContext.DrawLine(gridPen, new(x, top), new(x, bottom));
-            drawingContext.DrawLine(gridPen, new(left, y), new(right, y));
-
             var temperatureText = FormatAxisText(temperatureTicks[index], "℃");
             drawingContext.DrawText(
                 temperatureText,
                 new Point(Math.Clamp(x - (temperatureText.Width / 2), 0, Math.Max(0, ActualWidth - temperatureText.Width)), bottom + 3));
+        }
 
-            var dutyText = FormatAxisText(100 - (index * 20), "%");
+        for (var index = 0; index <= DutyDivisions; index++)
+        {
+            var y = top + ((bottom - top) * index / DutyDivisions);
+            drawingContext.DrawLine(gridPen, new(left, y), new(right, y));
+            var dutyText = FormatAxisText(100 - (index * 100 / DutyDivisions), "%");
             drawingContext.DrawText(dutyText, new Point(2, Math.Clamp(y - (dutyText.Height / 2), 0, ActualHeight - dutyText.Height)));
         }
     }
+
+    // Past either end of the axis the line stays on that edge; its label still gives the real number.
+    private void DrawCurrentTemperature(DrawingContext drawingContext, IReadOnlyList<double> temperatureTicks)
+    {
+        if (CurrentTemperature is not { } temperature) return;
+        var share = Math.Clamp((temperature - temperatureTicks[0]) / (temperatureTicks[^1] - temperatureTicks[0]), 0, 1);
+        var x = PlotPadding + share * (ActualWidth - PlotPadding * 2);
+        var pen = new Pen(AxisTextBrush, 1) { DashStyle = new DashStyle([3, 3], 0) };
+        drawingContext.DrawLine(pen, new(x, PlotPadding - 6), new(x, ActualHeight - PlotPadding));
+        var label = FormatLabel($"{UiLanguageService.T("现在")} {temperature:0}°C", AxisTextBrush);
+        drawingContext.DrawText(label, new(Math.Clamp(x - label.Width / 2, 4, ActualWidth - label.Width - 4), PlotPadding - 8 - label.Height));
+    }
+
+    // The speed at each point, above and left of it where the curve leaves room. The dragged point's always shows;
+    // another is left out where it would touch one already drawn, since the fields below list every value anyway.
+    private void DrawDutyLabels(DrawingContext drawingContext, IReadOnlyList<Point> projected, Brush accent)
+    {
+        var drawn = new List<Rect>();
+        var order = Enumerable.Range(0, projected.Count)
+            .OrderByDescending(index => ReferenceEquals(points[index], draggedPoint))
+            .ThenByDescending(index => index == projected.Count - 1);
+        foreach (var index in order)
+        {
+            var dragged = ReferenceEquals(points[index], draggedPoint);
+            var label = FormatLabel($"{points[index].DutyPercent}%", dragged ? accent : AxisTextBrush);
+            var place = new Rect(
+                Math.Max(PlotPadding + 1, projected[index].X - label.Width - 4),
+                Math.Max(PlotPadding - label.Height, projected[index].Y - label.Height - 4),
+                label.Width, label.Height);
+            var room = Rect.Inflate(place, 3, 1);
+            if (drawn.Any(room.IntersectsWith)) continue;
+            drawn.Add(place);
+            drawingContext.DrawRectangle(SurfaceBrush, null, place);
+            drawingContext.DrawText(label, place.TopLeft);
+        }
+    }
+
+    private FormattedText FormatLabel(string text, Brush brush) => new(
+        text,
+        CultureInfo.InvariantCulture,
+        FlowDirection.LeftToRight,
+        new Typeface(new FontFamily("Segoe UI Variable Text, Microsoft YaHei UI, Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal),
+        9.5,
+        brush,
+        VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     private FormattedText FormatAxisText(double value, string suffix) => new(
         $"{Math.Round(value):0}{suffix}",

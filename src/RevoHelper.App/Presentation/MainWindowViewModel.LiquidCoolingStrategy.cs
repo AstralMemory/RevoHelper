@@ -4,53 +4,23 @@ namespace RevoHelper.App.Presentation;
 
 public sealed partial class MainWindowViewModel
 {
-    private int selectedLiquidCoolingManualIndex = (int)LiquidCoolingFanMode.Balanced;
-
-    public int SelectedLiquidCoolingManualIndex
+    /// <summary>Automatic or one of the four fixed strengths, as chosen on the page. The marked choice always follows
+    /// the state read back, so a refused command leaves the old one marked.</summary>
+    public async Task SetLiquidCoolingStrategyAsync(LiquidCoolingFanMode mode, CancellationToken cancellationToken)
     {
-        get => selectedLiquidCoolingManualIndex;
-        set
-        {
-            if (value is < 0 or > 3 || IsLiquidCoolingSmartStrategy || IsLiquidCoolingBusy
-                || selectedLiquidCoolingManualIndex == value) return;
-            selectedLiquidCoolingManualIndex = value;
-            OnPropertyChanged();
-        }
-    }
-
-    public bool CanChooseLiquidCoolingManualStrategy => CanControlLiquidCoolingStrategy && !IsLiquidCoolingSmartStrategy;
-
-    private void SynchronizeLiquidCoolingManualReadback(LiquidCoolingFanMode mode)
-    {
-        if (mode is >= LiquidCoolingFanMode.Quieter and <= LiquidCoolingFanMode.Maximum)
-        {
-            selectedLiquidCoolingManualIndex = (int)mode;
-            OnPropertyChanged(nameof(SelectedLiquidCoolingManualIndex));
-        }
-        OnPropertyChanged(nameof(CanChooseLiquidCoolingManualStrategy));
-    }
-
-    public async Task SetLiquidCoolingSmartAsync(bool enabled, CancellationToken cancellationToken)
-    {
-        if (!CanControlLiquidCoolingStrategy || isShuttingDown) return;
         try
         {
-            await SetLiquidCoolingFanAsync(enabled ? LiquidCoolingFanMode.Auto
-                : (LiquidCoolingFanMode)selectedLiquidCoolingManualIndex, cancellationToken);
+            if (CanControlLiquidCoolingStrategy && !isShuttingDown) await SetLiquidCoolingFanAsync(mode, cancellationToken);
         }
-        finally
-        {
-            OnPropertyChanged(nameof(IsLiquidCoolingSmartStrategy));
-            OnPropertyChanged(nameof(CanChooseLiquidCoolingManualStrategy));
-        }
+        finally { NotifyLiquidCoolingStrategy(); }
     }
 
-    public async Task ApplyLiquidCoolingManualStrategyAsync(CancellationToken cancellationToken)
+    private void NotifyLiquidCoolingStrategy()
     {
-        if (!CanChooseLiquidCoolingManualStrategy || isShuttingDown) return;
-        var target = (LiquidCoolingFanMode)selectedLiquidCoolingManualIndex;
-        await SetLiquidCoolingFanAsync(target, cancellationToken);
-        // A rejected command must not leave the slider claiming an unconfirmed mode.
-        SynchronizeLiquidCoolingManualReadback(SelectedLiquidCoolingFanMode);
+        OnPropertyChanged(nameof(IsLiquidCoolingSmartStrategy));
+        OnPropertyChanged(nameof(IsLiquidCoolingQuieterStrategy));
+        OnPropertyChanged(nameof(IsLiquidCoolingQuietStrategy));
+        OnPropertyChanged(nameof(IsLiquidCoolingBalancedStrategy));
+        OnPropertyChanged(nameof(IsLiquidCoolingMaximumStrategy));
     }
 }

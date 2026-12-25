@@ -14,6 +14,31 @@ namespace RevoHelper.App.Presentation;
 /// </summary>
 public sealed class HelpMark : Border
 {
+    private readonly TextBlock glyph;
+
+    // The "?" is part of the mark, so every mark looks the same and none can be left without it.
+    public HelpMark()
+    {
+        glyph = new TextBlock
+        {
+            Text = "?",
+            FontSize = UiFontExtension.Grow(8),
+            FontWeight = FontWeights.SemiBold,
+            TextAlignment = TextAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        glyph.SetResourceReference(TextBlock.ForegroundProperty, "MutedBrush");
+        InkCenter.SetIsEnabled(glyph, true);
+        Child = glyph;
+    }
+
+    protected override void OnInitialized(EventArgs e)
+    {
+        base.OnInitialized(e);
+        // The home page's mark is smaller than the settings pages'.
+        if (Height <= 12) glyph.FontSize = UiFontExtension.Grow(7);
+    }
+
     protected override AutomationPeer OnCreateAutomationPeer() => new HelpMarkAutomationPeer(this);
 
     /// <summary>

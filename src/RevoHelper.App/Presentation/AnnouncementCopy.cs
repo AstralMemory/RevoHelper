@@ -65,7 +65,7 @@ public sealed record AnnouncementCopy(
 
     public static AnnouncementCopy For(string? language, string version) =>
         LocalizedUiCopy.NormalizeLanguageCode(language) == "en-US"
-            ? new("About & announcements", "Version & notes", "Version", version,
+            ? new("About & announcements", "Version & feedback", "Version", version,
                 "Updated", UpdateDate, "Product overview",
                 DeveloperNoticeEnglish,
                 "Project", "Downloads", "Feedback", "Back to settings",
@@ -79,10 +79,10 @@ public sealed record AnnouncementCopy(
                 "RevoHelper is a Vibe Coding project, with code mainly written with AI assistance. The developer is responsible for product logic, approving designs and changes, UI design, real-device testing and iteration.",
                 "Feedback",
                 "Please include your laptop model, CPU/GPU, Windows version, the affected feature, steps and screenshots. Confirmation that a feature works is useful too. Do not upload full system reports containing personal information.",
-                "This page is bundled and never fetches announcements. Update checks only read the latest version number from GitHub and can be turned off in Settings. Instructions and licenses come with the release package.",
+                "This page never fetches news. Checks only read the latest version number from GitHub. Licenses ship with the package.",
                 "Mirror 1", "Mirror 2",
                 "Third-party relays of the GitHub release list; if one does not open, try the other. Ads there are not ours. Check the SHA256.")
-            : new("关于与公告", "版本、更新和使用提醒", "当前版本", version,
+            : new("关于与公告", "版本、更新和反馈", "当前版本", version,
                 "更新日期", UpdateDate, "产品介绍",
                 DeveloperNoticeChinese,
                 "GitHub 项目", "下载与更新", "问题反馈", "返回设置",
@@ -96,7 +96,7 @@ public sealed record AnnouncementCopy(
                 "本产品属于 Vibe Coding 产物，代码主要由 AI 辅助编写。开发者负责产品逻辑、方案与改动审批、UI 设计、真机测试和迭代改进等工作。",
                 "反馈说明",
                 "欢迎提供机型、CPU/GPU、Windows 版本、所用功能、复现步骤和截图；确认某项功能正常也很有帮助。请勿上传包含个人信息的完整系统报告。",
-                "本页内容随版本提供，不会联网获取公告。检查更新只读取 GitHub 上的最新版本号，不下载任何内容，可在设置中关闭自动检查。使用说明与第三方许可随发布包提供。",
+                "本页不会联网获取公告。检查更新只读取 GitHub 上的最新版本号，不下载任何内容，可在设置里关掉；第三方许可随发布包提供。",
                 "加速线路 1", "加速线路 2",
-                "两条线路都打开第三方加速站的版本列表，转发 GitHub 上的文件，可自己选择版本。不同网络下不一定都能打开，可逐个尝试；页面广告与本项目无关。下载后可核对 SHA256。");
+                "第三方加速站，转发 GitHub 上的文件；不一定都能打开，可以逐个试。页面广告与本项目无关，下载后可核对 SHA256。");
 }

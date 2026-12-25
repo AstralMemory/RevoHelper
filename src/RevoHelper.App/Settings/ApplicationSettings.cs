@@ -67,4 +67,6 @@ public sealed record ApplicationSettings(
     bool ExitOfficialConsole = false,
     // Frequency choices of profiles with no PerformanceProfiles entry yet. Once a profile is saved there, its entry
     // holds the choice and this one goes.
-    Dictionary<string, FrequencyOnlyProfileSettings>? FrequencyOnlyProfiles = null);
+    Dictionary<string, FrequencyOnlyProfileSettings>? FrequencyOnlyProfiles = null,
+    // Switch to Office mode once nobody has used the machine for five minutes and it has nothing to do.
+    bool OfficeWhenIdle = false);

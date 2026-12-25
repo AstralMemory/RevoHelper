@@ -23,7 +23,7 @@ public sealed class Snapshot3ThemeVisualTests
     [InlineData("zh-CN", AppTheme.Dark)]
     [InlineData("en-US", AppTheme.Light)]
     [InlineData("en-US", AppTheme.Dark)]
-    public void Home_BothLanguagesAndThemesKeepReadableTextPastelProfilesAndOriginalSize(string language, string theme)
+    public void Home_BothLanguagesAndThemesKeepReadableTextModeColorsAndOriginalSize(string language, string theme)
     {
         RunOnSta(() =>
         {
@@ -35,29 +35,25 @@ public sealed class Snapshot3ThemeVisualTests
                 var root = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));
                 var title = Assert.IsType<TextBlock>(window.FindName("HomeBrandTitle"));
                 Assert.Equal(580, root.Width);
-                Assert.Equal(550, root.Height);
+                Assert.Equal(WindowScaleGeometry.LogicalHeight, root.Height);
                 Assert.Equal(580, host.ActualWidth);
-                Assert.Equal(550, host.ActualHeight);
+                Assert.Equal(WindowScaleGeometry.LogicalHeight, host.ActualHeight);
                 AssertProfileGroup(window, LocalizedUiCopy.For(language).HomeTitle);
                 Assert.True(Contrast(ReadColor(title.Foreground), ReadColor(root.Background)) >= 7,
                     "The main title must stay readable against its neutral surface.");
 
-                AssertPastelProfile(window, "OfficeProfileRadio", "#DDF8E8");
-                AssertPastelProfile(window, "BalancedProfileRadio", "#DCEEFF");
-                AssertPastelProfile(window, "TurboProfileRadio", "#EEDCFF");
-                AssertPastelProfile(window, "CustomProfileRadio", "#FFF0D8");
+                foreach (var mode in new[] { "Office", "Balanced", "Turbo", "Custom" }) AssertModeCard(window, mode, theme);
             }
             finally { window.Close(); }
         });
     }
 
-    // The selected card must stand out from the window and from the other cards in both themes. A dark outline
-    // vanished against the dark window, and the light outline that replaced it barely showed on the pastel fill. So
-    // the edge stays dark against the pastel, and in dark mode a light ring outside the card faces the window.
+    // V1.1.1 S5: the current card has an outline in its own color and a check in its corner; the others have neither, so
+    // the current mode is not told by its color alone. Until then a dark edge and, in the dark theme, a white ring did this.
     [Theory]
     [InlineData(AppTheme.Light)]
     [InlineData(AppTheme.Dark)]
-    public void Home_SelectedModeCardOutlineStandsOutInBothThemes(string theme)
+    public void Home_OnlyTheSelectedModeCardHasAnOutlineInItsColorAndACheck(string theme)
     {
         RunOnSta(() =>
         {
@@ -67,29 +63,33 @@ public sealed class Snapshot3ThemeVisualTests
             {
                 var host = ArrangeOffline(window, vm, drawer: false);
                 var surface = ReadColor(Assert.IsType<Border>(window.FindName("WindowLogicalRoot")).Background);
-                var selected = Assert.IsType<RadioButton>(window.FindName("OfficeProfileRadio"));
-                var other = Assert.IsType<RadioButton>(window.FindName("BalancedProfileRadio"));
-                selected.IsChecked = true;
-                other.IsChecked = false;
-                Flush(host);
+                foreach (var mode in new[] { "Office", "Balanced", "Turbo", "Custom" })
+                {
+                    vm.SelectProfile(mode.ToLowerInvariant());
+                    Flush(host);
+                    foreach (var other in new[] { "Office", "Balanced", "Turbo", "Custom" })
+                    {
+                        var radio = Assert.IsType<RadioButton>(window.FindName($"{other}ProfileRadio"));
+                        var expected = other == mode ? Visibility.Visible : Visibility.Collapsed;
+                        Assert.Equal(other == mode, radio.IsChecked);
+                        Assert.Equal(expected, PartOf(radio, "Edge").Visibility);
+                        Assert.Equal(expected, PartOf(radio, "CurrentMark").Visibility);
+                        AssertModeCard(window, other, theme);
+                    }
 
-                var selectedCard = CardOf(selected);
-                var edge = ReadColor(selectedCard.BorderBrush);
-                var ring = Assert.IsType<Border>(selected.Template.FindName("SelectionRing", selected));
-                var ringColor = ReadColor(ring.BorderBrush);
-                var ringShows = ring.Visibility == Visibility.Visible && ringColor.A == 255;
-                Assert.Equal(theme == AppTheme.Dark, ringShows);
-                Assert.Equal(Visibility.Collapsed,
-                    Assert.IsType<Border>(other.Template.FindName("SelectionRing", other)).Visibility);
-                var selectedContrast = Contrast(ringShows ? ringColor : edge, surface);
-                var otherContrast = Contrast(ReadColor(CardOf(other).BorderBrush), surface);
-                var edgeContrast = Contrast(edge, ReadColor(selectedCard.Background));
-                Assert.Equal(2, selectedCard.BorderThickness.Left);
-                Assert.True(edgeContrast >= 3, $"The selected edge needs 3:1 against its pastel fill in {theme}, got {edgeContrast:0.0}.");
-                Assert.True(selectedContrast >= 3, $"The selected outline needs 3:1 against the {theme} window, got {selectedContrast:0.0}.");
-                Assert.True(selectedContrast >= otherContrast + 2,
-                    $"The selected outline ({selectedContrast:0.0}) must stand out from the others ({otherContrast:0.0}) in {theme}.");
-                AssertPastelProfile(window, "OfficeProfileRadio", "#DDF8E8");
+                    var selected = Assert.IsType<RadioButton>(window.FindName($"{mode}ProfileRadio"));
+                    var edge = PartOf(selected, "Edge");
+                    var mark = PartOf(selected, "CurrentMark");
+                    var line = (Color)ColorConverter.ConvertFromString(AppTheme.ColorOf($"{mode}LineBrush", theme));
+                    Assert.Equal(line, ReadColor(edge.BorderBrush));
+                    Assert.Equal(1, edge.Opacity);
+                    Assert.Equal(2, edge.BorderThickness.Left);
+                    Assert.Equal(line, ReadColor(mark.Background));
+                    var check = Assert.IsType<System.Windows.Shapes.Path>(mark.Child);
+                    // The check itself and the outline against the window both reach the 3:1 a control's state needs.
+                    Assert.True(Contrast(ReadColor(check.Stroke), line) >= 3, $"{mode}'s check is too faint in {theme}.");
+                    Assert.True(Contrast(line, surface) >= 3, $"{mode}'s outline is too faint against the {theme} window.");
+                }
             }
             finally { window.Close(); }
         });
@@ -121,7 +121,7 @@ public sealed class Snapshot3ThemeVisualTests
                 Assert.True(Contrast(ReadColor(title.Foreground), ReadColor(root.Background)) >= 7);
                 Assert.Equal("en-US", settings.Saved!.UiLanguageCode);
                 Assert.Equal(AppTheme.Dark, settings.Saved.UiThemeCode);
-                AssertPastelProfile(window, "OfficeProfileRadio", "#DDF8E8");
+                AssertModeCard(window, "Office", AppTheme.Dark);
 
                 vm.SelectedUiLanguageCode = "zh-CN";
                 vm.SelectedUiThemeCode = AppTheme.Light;
@@ -129,8 +129,9 @@ public sealed class Snapshot3ThemeVisualTests
                 AssertProfileGroup(window, LocalizedUiCopy.Chinese.HomeTitle);
                 Assert.Equal(lightSurface, ReadColor(root.Background));
                 Assert.Equal(lightForeground, ReadColor(title.Foreground));
+                AssertModeCard(window, "Office", AppTheme.Light);
                 Assert.Equal(580, root.Width);
-                Assert.Equal(550, root.Height);
+                Assert.Equal(WindowScaleGeometry.LogicalHeight, root.Height);
             }
             finally { window.Close(); }
         });
@@ -150,22 +151,26 @@ public sealed class Snapshot3ThemeVisualTests
             {
                 var host = ArrangeOffline(window, vm, drawer: true);
                 var root = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));
-                var selector = Assert.IsType<ComboBox>(window.FindName("MonitorSizeSelector"));
+                var selector = Assert.IsType<ListBox>(window.FindName("MonitorSizeSelector"));
                 var card = Ancestors(selector).OfType<Border>().First(border => border.CornerRadius.TopLeft >= 10);
-                var inputLightSurface = ReadColor(selector.Background);
+                var sizes = selector.Items.Cast<ListBoxItem>().ToArray();
+                Border Chip(ListBoxItem item) => Assert.IsType<Border>(item.Template.FindName("Chip", item));
+                var inputLightSurface = ReadColor(Chip(sizes[0]).Background);
                 var cardLightSurface = ReadColor(card.Background);
                 Assert.Equal(Colors.White, cardLightSurface);
 
                 vm.SelectedUiThemeCode = AppTheme.Dark;
                 Flush(host);
-                Assert.NotEqual(inputLightSurface, ReadColor(selector.Background));
+                Assert.NotEqual(inputLightSurface, ReadColor(Chip(sizes[0]).Background));
                 Assert.NotEqual(cardLightSurface, ReadColor(card.Background));
-                Assert.True(Contrast(ReadColor(selector.Foreground), ReadColor(selector.Background)) >= 7,
-                    "The monitor font-size selector must not inherit dark text on a dark input.");
+                Assert.Single(sizes, item => item.IsSelected);
+                foreach (var item in sizes)
+                    Assert.True(Contrast(ReadColor(item.Foreground), ReadColor(Chip(item).Background)) >= 7,
+                        "The monitor font sizes must not inherit dark text on a dark input.");
                 Assert.Equal(940, root.Width);
-                Assert.Equal(550, root.Height);
+                Assert.Equal(WindowScaleGeometry.LogicalHeight, root.Height);
                 Assert.Equal(940, host.ActualWidth);
-                Assert.Equal(550, host.ActualHeight);
+                Assert.Equal(WindowScaleGeometry.LogicalHeight, host.ActualHeight);
             }
             finally { window.Close(); }
         });
@@ -204,7 +209,7 @@ public sealed class Snapshot3ThemeVisualTests
         TextElement.SetForeground(host, window.Foreground);
         // Keep real dynamic-resource lookup alive after detaching from the never-shown window.
         host.Resources.MergedDictionaries.Add(window.Resources);
-        var size = new Size(drawer ? 940 : 580, 550);
+        var size = new Size(drawer ? 940 : 580, WindowScaleGeometry.LogicalHeight);
         host.Measure(size);
         host.Arrange(new Rect(size));
         Flush(host);
@@ -230,23 +235,27 @@ public sealed class Snapshot3ThemeVisualTests
         Assert.DoesNotContain(Descendants(Ancestors(group).Last()), element => element is TextBlock text && text.Text == expectedName);
     }
 
-    private static Border CardOf(RadioButton profile)
+    private static Border PartOf(RadioButton profile, string part)
     {
         profile.ApplyTemplate();
-        return Assert.IsType<Border>(profile.Template.FindName("Card", profile));
+        return Assert.IsType<Border>(profile.Template.FindName(part, profile));
     }
 
-    private static void AssertPastelProfile(MainWindow window, string name, string expectedColor)
+    // Each mode keeps its hue in both themes: a pastel card in the light one, a deep one in the dark one.
+    private static void AssertModeCard(MainWindow window, string mode, string theme)
     {
-        var profile = Assert.IsType<RadioButton>(window.FindName(name));
-        var background = ReadColor(profile.Background);
-        Assert.Equal((Color)ColorConverter.ConvertFromString(expectedColor), background);
-        Assert.True(Contrast(ReadColor(profile.Foreground), background) >= 7,
-            $"{name} must retain dark copy on its unchanged pastel fill.");
-        profile.ApplyTemplate();
-        var templateTitle = Descendants(profile).OfType<TextBlock>().First(text => text.FontWeight == FontWeights.SemiBold);
-        Assert.True(Contrast(ReadColor(templateTitle.Foreground), background) >= 7,
-            $"{name}'s real template text must keep the same readable foreground.");
+        var expected = (mode, theme == AppTheme.Dark) switch
+        {
+            ("Office", false) => "#DDF8E8", ("Office", true) => "#1F3A31",
+            ("Balanced", false) => "#DCEEFF", ("Balanced", true) => "#1E3654",
+            ("Turbo", false) => "#EEDCFF", ("Turbo", true) => "#352B55",
+            ("Custom", false) => "#FFF0D8", _ => "#42341F"
+        };
+        var profile = Assert.IsType<RadioButton>(window.FindName($"{mode}ProfileRadio"));
+        var background = ReadColor(PartOf(profile, "Card").Background);
+        Assert.Equal((Color)ColorConverter.ConvertFromString(expected), background);
+        var title = Descendants(profile).OfType<TextBlock>().First(text => text.FontWeight == FontWeights.SemiBold);
+        Assert.True(Contrast(ReadColor(title.Foreground), background) >= 7, $"{mode}'s title must stay readable on its card in {theme}.");
     }
 
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)

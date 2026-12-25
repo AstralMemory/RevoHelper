@@ -54,17 +54,20 @@ public sealed partial class MainWindowViewModel
         OnOfficialConsoleExitButtonChanged();
     }
 
-    /// <summary>The pill: red "正在运行 · 退出" exits once; grey "已退出" when nothing is left to exit.</summary>
-    public string OfficialConsoleExitButtonText =>
+    /// <summary>The line under the row's title: whether the official window or tray runs now.</summary>
+    public string OfficialConsoleExitStateText =>
         officialConsoleCloseCancellation is not null ? "正在退出…" : officialFrontendRunning switch
         {
-            true => "正在运行 · 退出", false => "已退出", null => "状态未知 · 重查"
+            true => "正在运行", false => "已退出", null => "状态未知"
         };
+
+    /// <summary>The button exits once, or reads again when Windows did not tell. With nothing to exit there is none.</summary>
+    public string OfficialConsoleExitButtonText => officialFrontendRunning is null ? "重查" : "退出";
 
     public bool CanExitOfficialConsoleNow =>
         officialFrontendExit is not null && officialFrontendRunning != false && officialConsoleCloseCancellation is null;
 
-    /// <summary>The pill's click: closes the official window and tray this once.</summary>
+    /// <summary>The button's click: closes the official window and tray this once.</summary>
     public Task ExitOfficialConsoleNowAsync()
     {
         if (officialFrontendRunning is null && !isShuttingDown)
@@ -78,7 +81,7 @@ public sealed partial class MainWindowViewModel
 
     /// <summary>
     /// For the window coming back to the front: someone who opened the official console meanwhile
-    /// finds the pill red again. Only while settings show it, so other drawers cost nothing.
+    /// finds the button there again. Only while settings show it, so other drawers cost nothing.
     /// </summary>
     public void RefreshOfficialConsoleStatusIfSettingsOpen()
     {
@@ -203,6 +206,7 @@ public sealed partial class MainWindowViewModel
 
     private void OnOfficialConsoleExitButtonChanged()
     {
+        OnPropertyChanged(nameof(OfficialConsoleExitStateText));
         OnPropertyChanged(nameof(OfficialConsoleExitButtonText));
         OnPropertyChanged(nameof(CanExitOfficialConsoleNow));
     }

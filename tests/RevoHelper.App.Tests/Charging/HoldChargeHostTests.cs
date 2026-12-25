@@ -19,6 +19,22 @@ public sealed class HoldChargeHostTests : IDisposable
         File.WriteAllText(Target, "old");
     }
 
+    [Theory]
+    [InlineData(60)]
+    [InlineData(80)]
+    public void WorkerStart_KeepsTheOwnerAndAppliesTheSmallerAllocationBudgetOnlyToTheChild(int limit)
+    {
+        const string key = "DOTNET_GCGen0MaxBudget";
+        var original = Environment.GetEnvironmentVariable(key);
+        var info = HoldChargeHost.StartInfo(@"C:\App\RevoHelper.exe", limit, 123, 4567890);
+
+        Assert.Equal(["--hold-charge-worker", limit.ToString(), "123", "4567890"], info.ArgumentList);
+        Assert.False(info.UseShellExecute);
+        Assert.True(info.CreateNoWindow);
+        Assert.Equal(original ?? "200000", info.Environment[key]);
+        Assert.Equal(original, Environment.GetEnvironmentVariable(key));
+    }
+
     [Fact]
     public async Task AReaderHoldingTheStatusForAMomentDoesNotFailTheWrite()
     {

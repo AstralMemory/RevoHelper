@@ -58,7 +58,7 @@ public sealed class UiAuditRenderTests
                 typeof(MainWindow).GetMethod("OpenDrawer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
                 vm.WindowScalePercent = percent;
                 var viewport = Assert.IsType<Viewbox>(window.Content);
-                var size = new Size(940 * percent / 100d, 550 * percent / 100d);
+                var size = new Size(940 * percent / 100d, WindowScaleGeometry.LogicalHeight * percent / 100d);
                 viewport.Measure(size);
                 viewport.Arrange(new Rect(size));
                 Flush();
@@ -67,7 +67,7 @@ public sealed class UiAuditRenderTests
                 // The read-only records sit in a section that starts folded; open it to check its contents.
                 var records = Assert.IsType<Expander>(window.FindName("AmdCurveTestRecords"));
                 Assert.False(records.IsExpanded);
-                Assert.Equal(UiTextCatalog.Translate("AMD 调校前后记录（只读）", language), records.Header);
+                Assert.Equal(UiTextCatalog.Translate("AMD 调校前后记录（只读）", language), Assert.IsType<TextBlock>(records.Header).Text);
                 records.IsExpanded = true;
                 Flush();
                 viewport.UpdateLayout();
@@ -140,12 +140,10 @@ public sealed class UiAuditRenderTests
             ("liquid", "LiquidCoolingDrawerContent", vm => Wait(vm.OpenLiquidCoolingAsync(default))),
             ("keyboard", "KeyboardDrawerContent", vm => Wait(vm.OpenKeyboardControlsAsync(default))),
             ("battery", "BatteryDrawerContent", vm => Wait(vm.OpenBatteryAsync(default))),
-            ("display-color", "DisplayColorDrawerContent", vm => { Wait(vm.OpenDisplayAsync(default)); vm.SelectDisplaySettingsPage(DisplaySettingsPage.ColorCalibration); }),
-            ("display-feature", "DisplayColorDrawerContent", vm => { Wait(vm.OpenDisplayAsync(default)); vm.SelectDisplaySettingsPage(DisplaySettingsPage.DisplayFeatures); }),
-            ("display-refresh", "DisplayColorDrawerContent", vm => { Wait(vm.OpenDisplayAsync(default)); vm.SelectDisplaySettingsPage(DisplaySettingsPage.RefreshRate); }),
+            ("display", "DisplayColorDrawerContent", vm => Wait(vm.OpenDisplayAsync(default))),
             ("other", "OtherDrawerContent", vm => Wait(vm.OpenOtherAsync(default))),
             ("settings", "SettingsDrawerContent", vm => vm.OpenSettings()),
-            // The official tray runs, so the exit pill shows its red state.
+            // The official tray runs, so the row shows its exit button.
             ("settings-official-running", "SettingsDrawerContent", vm => vm.OpenSettings()),
             ("settings-report", "SettingsDrawerContent", vm => { vm.OpenSettings(); Wait(vm.GenerateDiagnosticReportAsync(DiagnosticReportDetail.Brief, default)); }),
             ("more-profiles", "MoreProfilesDrawerContent", vm => vm.OpenMoreProfiles()),
@@ -178,7 +176,7 @@ public sealed class UiAuditRenderTests
                     typeof(MainWindow).GetMethod("SynchronizeLightingZoneButtons", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
                 Flush();
                 var viewport = Assert.IsType<Viewbox>(window.Content);
-                var size = new Size(940, 550);
+                var size = new Size(940, WindowScaleGeometry.LogicalHeight);
                 viewport.Measure(size);
                 viewport.Arrange(new Rect(size));
                 Flush();
@@ -339,7 +337,7 @@ public sealed class UiAuditRenderTests
                 ["2026-11-19T10:00:00+08:00 gcu-connection: 连接失败"], DiagnosticLogState.Read, [], null));
     }
 
-    // Only listed, never closed: the audit does not click the pill.
+    // Only listed, never closed: the audit does not click the exit button.
     private sealed class RunningOfficialTray : IOfficialFrontendProcesses
     {
         public OfficialFrontendSnapshot Find() => new([new(20336, "SystrayComponent")]);

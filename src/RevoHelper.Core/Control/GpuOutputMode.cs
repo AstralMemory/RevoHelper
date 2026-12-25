@@ -31,6 +31,10 @@ public sealed record GpuOutputModeState(
     GpuOutputModeCapabilities Capabilities,
     bool? PanelOnDiscreteGpu = null)
 {
-    public bool IsPendingRestart =>
+    /// <summary>The setting was changed in this session and is not the mode still running. The panel cannot tell
+    /// hybrid from integrated-only, and tells nothing while its GPU is unknown.</summary>
+    public bool ChangedSinceStart { get; init; }
+
+    public bool IsPendingRestart => ChangedSinceStart ||
         PanelOnDiscreteGpu is { } discrete && discrete != (Mode == GpuOutputMode.Discrete);
 }

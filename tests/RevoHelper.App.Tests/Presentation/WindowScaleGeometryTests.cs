@@ -16,7 +16,7 @@ public sealed class WindowScaleGeometryTests
         var layout = WindowScaleGeometry.Calculate(percent, open, new Rect(0, 0, 4000, 2000), 1500, 120);
         var scale = percent / 100d;
         Assert.Equal((open ? 940 : 580) * scale, layout.Width, 8);
-        Assert.Equal(550 * scale, layout.Height, 8);
+        Assert.Equal(536 * scale, layout.Height, 8);
         Assert.Equal((open ? 360 : 0) * scale, layout.DrawerOffset, 8);
         Assert.Equal(1500, layout.Left + layout.DrawerOffset, 8);
         Assert.Equal(120, layout.Top);
@@ -32,9 +32,9 @@ public sealed class WindowScaleGeometryTests
         var area = new Rect(-700, 80, width, height);
         var layout = WindowScaleGeometry.Calculate(130, true, area, -600, 200);
         Assert.True(layout.IsCapped);
-        Assert.Equal(Math.Min(width / 940, height / 550), layout.EffectiveScale, 8);
+        Assert.Equal(Math.Min(width / 940, height / 536), layout.EffectiveScale, 8);
         Assert.True(area.Contains(new Rect(layout.Left, layout.Top, layout.Width, layout.Height)));
-        Assert.Equal(940d / 550, layout.Width / layout.Height, 8);
+        Assert.Equal(940d / 536, layout.Width / layout.Height, 8);
     }
 
     [Fact]
@@ -57,6 +57,6 @@ public sealed class WindowScaleGeometryTests
         var layout = WindowScaleGeometry.Calculate(999, true, new Rect(20, 30, 1000, 700), -500, 900);
         Assert.Equal(1, layout.EffectiveScale);
         Assert.Equal(20, layout.Left);
-        Assert.Equal(180, layout.Top);
+        Assert.Equal(194, layout.Top);
     }
 }

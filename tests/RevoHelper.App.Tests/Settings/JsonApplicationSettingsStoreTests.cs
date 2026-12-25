@@ -68,7 +68,8 @@ public sealed class JsonApplicationSettingsStoreTests
             PreferredAcRefreshRateHz: 300,
             AutoConnectLiquidCooling: false,
             WindowScalePercent: 120,
-            UiLanguageCode: "en-US");
+            UiLanguageCode: "en-US",
+            OfficeWhenIdle: true);
 
         try
         {

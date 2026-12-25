@@ -1,5 +1,9 @@
 using System;
+using System.Runtime.InteropServices;
 using RevoHelper.App.Settings;
+
+// Native imports come from Windows only, never from beside the program (see RevoHelper.Hardware.Windows).
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
 
 namespace RevoHelper.App;
 

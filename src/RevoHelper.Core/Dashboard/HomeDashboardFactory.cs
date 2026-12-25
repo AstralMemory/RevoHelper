@@ -1,8 +1,9 @@
+using System.Text.RegularExpressions;
 using RevoHelper.Core.Hardware;
 
 namespace RevoHelper.Core.Dashboard;
 
-public static class HomeDashboardFactory
+public static partial class HomeDashboardFactory
 {
     private const string UnknownReading = "N/A";
 
@@ -57,8 +58,15 @@ public static class HomeDashboardFactory
                 adapter.Vendor));
         }
 
-        return new(identity, Profiles, devices);
+        var hasDiscreteGpu = devices.Any(device => device.Kind is DeviceKind.DiscreteGpu);
+        return new(identity, Profiles, [.. devices.Select(device => device with { HotFromCelsius = HotFrom(device.Kind, hasDiscreteGpu) })]);
     }
+
+    // A discrete GPU holds itself at 80 to 87 °C, so 80 means it is near its limit. The processor of a machine with one
+    // is made to run far hotter: past 80 in any game, slowing down only around 100. Without one it is a thin machine,
+    // where 80 is already a lot. Integrated graphics share the processor's chip and its temperature.
+    private static double HotFrom(DeviceKind kind, bool hasDiscreteGpu) =>
+        kind is DeviceKind.Cpu or DeviceKind.IntegratedGpu && hasDiscreteGpu ? 90 : 80;
 
     private static DeviceStatus CreateDevice(
         DeviceKind kind,
@@ -116,13 +124,17 @@ public static class HomeDashboardFactory
             _ => 2
         };
 
+    // "AMD Ryzen 9 9955HX 16-Core Processor" is too long for its column, and the line below it already says "16 核".
     private static string CleanCpuModelName(string value)
     {
         var model = CleanModelName(value);
-        return model.StartsWith("Intel ", StringComparison.OrdinalIgnoreCase)
-            ? model["Intel ".Length..]
-            : model;
+        foreach (var maker in new[] { "Intel ", "AMD " })
+            if (model.StartsWith(maker, StringComparison.OrdinalIgnoreCase)) model = model[maker.Length..];
+        return CpuModelSuffix().Replace(model, string.Empty);
     }
+
+    [GeneratedRegex(@"\s+(?:\d+-Core Processor|with Radeon Graphics)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex CpuModelSuffix();
 
     /// <summary>The name a GPU row shows; telemetry names go through the same cleanup before matching.</summary>
     public static string NormalizeAdapterName(string value) => CleanModelName(value);

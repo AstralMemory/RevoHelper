@@ -132,6 +132,22 @@ public sealed class PerformanceMonitorControllerTests
         Assert.Equal(-1, restarted.Source.LastPinned!.ProcessId);
     });
 
+    [Fact]
+    public void LayoutAndReadingChoices_AreSaved_AndMemoryIsNotReadWhileTheMonitorIsOff() => RunOnSta(() =>
+    {
+        using var context = new Context(null);
+
+        context.Panel.IsVerticalLayout = true;
+        context.Panel.ShowsGpuPower = false;
+
+        var saved = new PerformanceMonitorSettingsStore(Path.Combine(context.DirectoryPath, "monitor.json")).Load();
+        Assert.Equal(MonitorLayout.Vertical, saved.Layout);
+        Assert.False(saved.Shows(MonitorItem.GpuPower));
+        Assert.True(saved.Shows(MonitorItem.MemoryUsed));
+        Assert.Equal(0, context.MemoryReads);
+        Assert.Equal(0, context.Source.StartCalls);
+    });
+
     private static void RunOnSta(Action assertion)
     {
         Exception? failure = null;
@@ -146,22 +162,73 @@ public sealed class PerformanceMonitorControllerTests
         if (failure is not null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
+    // V1.1.1 S6. The probe here answers "no program fills the screen", then "nothing in front", in turn: neither may bring
+    // up the window, so this test opens none.
+    [Fact]
+    public void OnlyInFullScreen_KeepsTheWindowHidden_ButMeasuresFramesAlready() => RunOnSta(() =>
+    {
+        using var context = new Context(null);
+        context.Panel.OnlyInFullScreen = true;
+        Assert.Equal(0, context.FullScreenChecks);   // Nothing to decide while the monitor is off.
+
+        context.Panel.IsEnabled = true;
+        var end = DateTime.UtcNow.AddMilliseconds(1300);
+        while (DateTime.UtcNow < end)
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+
+        Assert.Equal(1, context.Source.StartCalls);
+        Assert.True(context.FullScreenChecks >= 3, $"Asked {context.FullScreenChecks} times.");
+        Assert.Equal(0, context.MemoryReads);   // A hidden window needs no numbers.
+        Assert.False(context.Monitor!.IsVisible);
+        Assert.Equal(IntPtr.Zero, context.Monitor.Handle);
+        Assert.True(new PerformanceMonitorSettingsStore(Path.Combine(context.DirectoryPath, "monitor.json")).Load().OnlyInFullScreen);
+
+        context.Panel.IsEnabled = false;
+        System.Windows.Threading.Dispatcher.CurrentDispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+        Assert.Null(context.Monitor);
+        Assert.Equal(1, context.Source.StopCalls);
+    });
+
+    [Fact]
+    public void SettingsThatCannotBeSaved_AreReportedAbove_UntilAChangeIsSavedAgain() => RunOnSta(() =>
+    {
+        using var context = new Context(null);
+        var problems = new List<string>();
+        context.Panel.ProblemReported += problems.Add;
+        // A folder where the file should be: saving fails.
+        var blocked = Path.Combine(context.DirectoryPath, "monitor.json");
+        Directory.CreateDirectory(blocked);
+
+        context.Panel.BackgroundOpacity = 0.75;
+        Assert.StartsWith("设置暂未保存：", problems[^1]);
+
+        Directory.Delete(blocked);
+        context.Panel.BackgroundOpacity = 0.8;
+        Assert.Equal("", problems[^1]);
+    });
+
     private sealed class Context : IDisposable
     {
         private readonly PerformanceMonitorController controller;
         private bool closed;
         public string DirectoryPath { get; }
         public PerformanceMonitorPanelViewModel Panel { get; } = new();
+        public PerformanceMonitorWindow? Monitor => (PerformanceMonitorWindow?)typeof(PerformanceMonitorController)
+            .GetField("monitor", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(controller);
         public FakeSource Source { get; } = new();
         public FakeResolver Resolver { get; }
         public MonitorProgramStore Records { get; }
+        public int MemoryReads { get; private set; }
+        public int FullScreenChecks { get; private set; }
 
         public Context(ProcessTarget? result, string? directoryPath = null)
         {
             DirectoryPath = directoryPath ?? Path.Combine(Path.GetTempPath(), "RevoHelper.MonitorController.Tests." + Guid.NewGuid().ToString("N"));
             Resolver = new(result);
             Records = new(Path.Combine(DirectoryPath, "monitor-programs.json"));
-            controller = new(Path.Combine(DirectoryPath, "monitor.json"), Panel, Source, Resolver, new NoWindowEnumerationTargets());
+            controller = new(Path.Combine(DirectoryPath, "monitor.json"), Panel, Source, Resolver, new NoWindowEnumerationTargets(),
+                () => { MemoryReads++; return null; },
+                _ => { FullScreenChecks++; return FullScreenChecks % 2 == 0 ? null : false; });
         }
 
         public void CloseController()

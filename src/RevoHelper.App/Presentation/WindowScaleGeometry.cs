@@ -11,7 +11,7 @@ public static class WindowScaleGeometry
 {
     public const double MainWidth = 580;
     public const double DrawerWidth = 360;
-    public const double LogicalHeight = 550;
+    public const double LogicalHeight = 536;
     public static IReadOnlyList<int> Options { get; } = Array.AsReadOnly(new[] { 70, 80, 90, 100, 110, 120, 130 });
 
     public static int NormalizePercent(int percent) => Options.Contains(percent) ? percent : 100;

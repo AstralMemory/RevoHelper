@@ -10,16 +10,30 @@ public sealed partial class MainWindowViewModel
 {
     private readonly Dictionary<LightingZone, LightingLocalTarget> lightingLocalTargets = [];
     private readonly Dictionary<LightingZone, LightingZoneConfiguration> lightingEditorDrafts = [];
-    private readonly Dictionary<LightingZone, string> lightingZoneFeedback = [];
+    private readonly Dictionary<LightingZone, PageStatus> lightingZoneFeedback = [];
     private readonly Dictionary<LightingZone, LightingZoneState> lightingZoneStates = [];
-    private LightingProfile? importedLightingProfile;
+    private LightingProfile? savedOrImportedLightingProfile;
     private LightingZone selectedLightingZone = LightingZone.Keyboard;
     private LightingEffect selectedLightingEffect = LightingEffect.OemDefault;
     private LightingDirection selectedLightingDirection = LightingDirection.Left;
     private readonly Dictionary<LightingZone, LatestWrite> lightingWrites = [];
     private readonly HashSet<LightingZone> lightingPowerRequests = [];
-    private readonly HashSet<LightingZone> lightingProblemZones = [];
     private LatestWrite? lightingSleepWrite;
+
+    // The user's own keyboard profile: saved here, imported from a file, or the last built-in one applied.
+    private LightingProfile? importedLightingProfile
+    {
+        get => savedOrImportedLightingProfile;
+        set
+        {
+            savedOrImportedLightingProfile = value;
+            OnPropertyChanged(nameof(HasLightingProfile));
+            OnPropertyChanged(nameof(LightingProfileSummary));
+        }
+    }
+
+    public bool HasLightingProfile => importedLightingProfile is not null;
+    public string LightingProfileSummary => importedLightingProfile is { } profile ? $"已载入：{profile.Name}" : "还没有保存或导入";
 
     public bool IsKeyboardLightingEnabled
     {
@@ -40,14 +54,14 @@ public sealed partial class MainWindowViewModel
             OnPropertyChanged(nameof(CanSelectLightingDirection));
             OnPropertyChanged(nameof(ShowLightingBrightness));
             OnPropertyChanged(nameof(ShowLightingSpeed));
-            OnPropertyChanged(nameof(IsLightingStatusProblem));
             OnPropertyChanged(nameof(CanEditLightingColor));
             OnPropertyChanged(nameof(IsWaterDynamicLightingEffectSelected));
             OnPropertyChanged(nameof(IsFirmwarePaletteLightingEffectSelected));
             OnPropertyChanged(nameof(IsOemDefaultLightingEffectSelected));
             LoadLightingEditor(value);
-            LightingStatusText = lightingZoneFeedback.GetValueOrDefault(value) ??
-                $"{LightingZoneLabel(value)}：调整后自动应用，仅控制当前分区。";
+            var (text, kind) = lightingZoneFeedback.GetValueOrDefault(value) ??
+                new($"{LightingZoneLabel(value)}：调整后自动应用，仅控制当前分区。", PageStatusKind.Done);
+            ShowLightingStatus(text, kind);
         }
     }
 
@@ -142,7 +156,7 @@ public sealed partial class MainWindowViewModel
 
     public bool ShowLightingOffHint => !IsSelectedLightingZoneEnabled;
 
-    public bool IsLightingStatusProblem => lightingProblemZones.Contains(SelectedLightingZone);
+    public bool IsLightingStatusProblem => pageStatus[HomeDrawer.Lighting].Kind is PageStatusKind.Attention;
 
     public bool IsWaterDynamicLightingEffectSelected =>
         SelectedLightingZone == LightingZone.LiquidCooler && SelectedLightingEffect != LightingEffect.Static;
@@ -159,29 +173,27 @@ public sealed partial class MainWindowViewModel
         !IsWaterDynamicLightingEffectSelected &&
         !IsFirmwarePaletteLightingEffectSelected;
 
-    public string LightingStatusText
+    // Each zone shows its own latest feedback again when the user comes back to it.
+    private void ShowLightingStatus(string text, PageStatusKind kind)
     {
-        get => lightingStatusText;
-        private set
-        {
-            lightingZoneFeedback[SelectedLightingZone] = value;
-            if (lightingStatusText == value) return;
-            lightingStatusText = value;
-            OnPropertyChanged();
-        }
+        lightingZoneFeedback[SelectedLightingZone] = new(text, kind);
+        ShowStatus(HomeDrawer.Lighting, text, kind);
     }
 
     public bool IsKeyboardLightingZoneAvailable => IsLightingZoneAvailable(LightingZone.Keyboard);
     public bool IsCoastLightingZoneAvailable => IsLightingZoneAvailable(LightingZone.CoastLightbar);
     public bool IsLogoLightingZoneAvailable => IsLightingZoneAvailable(LightingZone.Logo);
     public bool IsWaterLightingZoneAvailable => IsLightingZoneAvailable(LightingZone.LiquidCooler);
+    /// <summary>With only one zone there is nothing to switch between.</summary>
+    public bool HasSeveralLightingZones => Enum.GetValues<LightingZone>().Count(IsLightingZoneAvailable) > 1;
+
     public async Task OpenLightingAsync(CancellationToken cancellationToken)
     {
         ActiveDrawer = HomeDrawer.Lighting;
         if (isReadingLighting) return;
         if (quickControlsController is null)
         {
-            LightingStatusText = "官方灯光控制通道未接入。";
+            ShowLightingStatus("官方灯光控制通道未接入。", PageStatusKind.Attention);
             return;
         }
 
@@ -223,13 +235,13 @@ public sealed partial class MainWindowViewModel
             SelectedLightingZone = IsLightingZoneAvailable(SelectedLightingZone) ? SelectedLightingZone : firstAvailable;
             LoadLightingEditor(SelectedLightingZone);
             var count = lightingZoneStates.Values.Count(state => state.Available);
-            LightingStatusText = count == 0
+            ShowLightingStatus(count == 0
                 ? "未收到灯光状态；请确认 GCUBridge 正在运行后重试。"
-                : $"已发现 {count} 个灯光分区；调整后自动应用。";
+                : $"已发现 {count} 个灯光分区；调整后自动应用。", count == 0 ? PageStatusKind.Attention : PageStatusKind.Ready);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LightingStatusText = $"读取灯光能力失败：{exception.Message}";
+            ShowLightingStatus($"读取灯光能力失败：{exception.Message}", PageStatusKind.Attention);
         }
         finally
         {
@@ -279,7 +291,7 @@ public sealed partial class MainWindowViewModel
         if (lightingEditorDrafts.ContainsKey(zone)) return;
 
         LoadLightingEditor(zone);
-        LightingStatusText = $"{LightingZoneLabel(zone)}已通过 GCU 状态事件同步。";
+        ShowLightingStatus($"{LightingZoneLabel(zone)}已通过 GCU 状态事件同步。", PageStatusKind.Ready);
     }
 
     public Task SetKeyboardLightingAsync(bool enabled, CancellationToken cancellationToken) =>
@@ -353,11 +365,11 @@ public sealed partial class MainWindowViewModel
                 else
                     StoreLightingZoneConfiguration(targetConfiguration);
             }
-            if (zone == LightingZone.Keyboard) KeyboardControlsStatusText = result.Reason;
+            if (zone == LightingZone.Keyboard) ShowStatus(HomeDrawer.Keyboard, result.Reason, KindOf(result));
             ReportLightingFeedback(zone,
                 lightingEditorDrafts.TryGetValue(zone, out var newer) && newer != targetConfiguration
                     ? $"{LightingZoneLabel(zone)}已保留最新选择，等待应用。"
-                    : result.Reason);
+                    : result.Reason, KindOf(result));
             StatusMessage = result.Reason;
             if (result.Succeeded)
             {
@@ -372,9 +384,8 @@ public sealed partial class MainWindowViewModel
         {
             ReleaseUnconfirmedPowerDraft(targetConfiguration);
             var reason = $"切换{LightingZoneLabel(zone)}失败：{exception.Message}";
-            if (zone == LightingZone.Keyboard) KeyboardControlsStatusText = reason;
-            MarkLightingProblem(zone, true);
-            ReportLightingFeedback(zone, reason);
+            if (zone == LightingZone.Keyboard) ShowStatus(HomeDrawer.Keyboard, reason, PageStatusKind.Attention);
+            ReportLightingFeedback(zone, reason, PageStatusKind.Attention);
         }
     }
 
@@ -401,7 +412,7 @@ public sealed partial class MainWindowViewModel
     public LightingZoneConfiguration? CaptureLightingEditor()
     {
         if (TryBuildSelectedLightingConfiguration(out var configuration)) return configuration;
-        LightingStatusText = "颜色格式无效，请输入 #RRGGBB；尚未发送。";
+        ShowLightingStatus("颜色格式无效，请输入 #RRGGBB；尚未发送。", PageStatusKind.Attention);
         return null;
     }
 
@@ -411,14 +422,16 @@ public sealed partial class MainWindowViewModel
         if (quickControlsController is null) return;
         if (configuration.Zone == LightingZone.Keyboard && IsKeyboardLightingPowerOnly)
         {
-            ReportLightingFeedback(configuration.Zone, "当前键盘仅确认支持背光开关，未发送灯效、颜色或亮度配置。");
+            ReportLightingFeedback(configuration.Zone, "当前键盘仅确认支持背光开关，未发送灯效、颜色或亮度配置。",
+                PageStatusKind.Attention);
             return;
         }
         if (!configuration.Enabled)
         {
             StoreLightingZoneConfiguration(configuration);
             ReportLightingFeedback(configuration.Zone,
-                $"{LightingZoneLabel(configuration.Zone)}当前已关闭；颜色 {configuration.Color.Hex} 与灯效参数已保存，打开后自动应用。");
+                $"{LightingZoneLabel(configuration.Zone)}当前已关闭；颜色 {configuration.Color.Hex} 与灯效参数已保存，打开后自动应用。",
+                PageStatusKind.Done);
             return;
         }
         TrackLightingLocalTarget(configuration);
@@ -439,34 +452,23 @@ public sealed partial class MainWindowViewModel
             ReportLightingFeedback(configuration.Zone,
                 lightingEditorDrafts.TryGetValue(configuration.Zone, out var newer) && newer != configuration
                     ? $"{LightingZoneLabel(configuration.Zone)}已保留最新选择，等待应用；上一条反馈不会覆盖编辑值。"
-                    : result.Reason);
+                    : result.Reason, KindOf(result));
             StatusMessage = result.Reason;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             lightingLocalTargets.Remove(configuration.Zone);
-            MarkLightingProblem(configuration.Zone, true);
-            ReportLightingFeedback(configuration.Zone, $"应用灯效失败：{exception.Message}");
+            ReportLightingFeedback(configuration.Zone, $"应用灯效失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
-    private void TraceLightingWrite(string operation, LightingZoneConfiguration target, long started, ControlResult result)
-    {
+    private void TraceLightingWrite(string operation, LightingZoneConfiguration target, long started, ControlResult result) =>
         TraceControl("lighting", $"write op={operation} zone={target.Zone} effect={target.Effect} enabled={target.Enabled} ms={Stopwatch.GetElapsedTime(started).TotalMilliseconds:0} ok={result.Succeeded} unconfirmed={result.UnconfirmedDetail ?? "none"}");
-        MarkLightingProblem(target.Zone, !result.Succeeded);
-    }
-
-    private void MarkLightingProblem(LightingZone zone, bool problem)
-    {
-        if (problem) lightingProblemZones.Add(zone);
-        else lightingProblemZones.Remove(zone);
-        OnPropertyChanged(nameof(IsLightingStatusProblem));
-    }
 
     private LatestWrite LightingWriteFor(LightingZone zone)
     {
         if (!lightingWrites.TryGetValue(zone, out var write))
-            lightingWrites[zone] = write = new(exception => ReportLightingFeedback(zone, $"灯光写入异常：{exception.Message}"));
+            lightingWrites[zone] = write = new(exception => ReportLightingFeedback(zone, $"灯光写入异常：{exception.Message}", PageStatusKind.Attention));
         return write;
     }
 
@@ -510,7 +512,7 @@ public sealed partial class MainWindowViewModel
 
     public void QueueLightingSleepTimer()
     {
-        lightingSleepWrite ??= new(exception => LightingStatusText = $"应用灯效休眠失败：{exception.Message}");
+        lightingSleepWrite ??= new(exception => ShowLightingStatus($"应用灯效休眠失败：{exception.Message}", PageStatusKind.Attention));
         lightingSleepWrite.Post(() => CanApplyLightingSleepTimer
             ? ApplyLightingSleepTimerAsync(CancellationToken.None)
             : Task.CompletedTask);
@@ -530,6 +532,7 @@ public sealed partial class MainWindowViewModel
             previous?.SupportedEffects ?? [configuration.Effect]);
         if (configuration.Zone == LightingZone.Keyboard)
             IsKeyboardLightingEnabled = configuration.Enabled;
+        OnPropertyChanged(nameof(HomeLightingState));
     }
 
     private void RememberLightingEditorDraft()
@@ -540,15 +543,15 @@ public sealed partial class MainWindowViewModel
             ? parsed : lightingEditorDrafts.GetValueOrDefault(SelectedLightingZone)?.Color ?? previous.Color;
         lightingEditorDrafts[SelectedLightingZone] = new(SelectedLightingZone, IsSelectedLightingZoneEnabled,
             SelectedLightingEffect, color, LightingBrightness, LightingSpeed, SelectedLightingDirection, LightingSleepSeconds);
-        LightingStatusText = IsSelectedLightingZoneEnabled
+        ShowLightingStatus(IsSelectedLightingZoneEnabled
             ? $"{SelectedLightingZoneLabel}已选择 {color.Hex}；等待自动应用。"
-            : $"{SelectedLightingZoneLabel}已保存 {color.Hex}；打开后自动应用。";
+            : $"{SelectedLightingZoneLabel}已保存 {color.Hex}；打开后自动应用。", PageStatusKind.Done);
     }
 
-    private void ReportLightingFeedback(LightingZone zone, string message)
+    private void ReportLightingFeedback(LightingZone zone, string message, PageStatusKind kind)
     {
-        lightingZoneFeedback[zone] = message;
-        if (SelectedLightingZone == zone) LightingStatusText = message;
+        lightingZoneFeedback[zone] = new(message, kind);
+        if (SelectedLightingZone == zone) ShowLightingStatus(message, kind);
     }
 
     private void CompleteLightingEditorDraft(LightingZoneConfiguration completed)
@@ -637,14 +640,14 @@ public sealed partial class MainWindowViewModel
         {
             var result = await quickControlsController.SetLightingSleepTimerAsync(
                 LightingSleepSeconds, cancellationToken);
-            LightingStatusText = result.Succeeded
+            ShowLightingStatus(result.Succeeded
                 ? $"灯效休眠：{result.Reason}"
-                : result.Reason;
+                : result.Reason, KindOf(result));
             StatusMessage = LightingStatusText;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            LightingStatusText = $"应用灯效休眠失败：{exception.Message}";
+            ShowLightingStatus($"应用灯效休眠失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -653,13 +656,14 @@ public sealed partial class MainWindowViewModel
         if (quickControlsController is null) return;
         if (!LightingProfileCatalog.Validate(profile, out var validationReason))
         {
-            LightingStatusText = validationReason;
+            ShowLightingStatus(validationReason, PageStatusKind.Attention);
             return;
         }
 
         var applied = 0;
         var skipped = 0;
         var lastReason = string.Empty;
+        string? partlyConfirmed = null;
         LightingZoneConfiguration? pendingProfileConfiguration = null;
         try
         {
@@ -694,15 +698,16 @@ public sealed partial class MainWindowViewModel
                     continue;
                 }
                 applied++;
+                if (result.PartlyConfirmed) partlyConfirmed ??= result.Reason;
                 lightingZoneStates[configuration.Zone] = capability with { Configuration = configuration };
                 if (result.UnconfirmedDetail is null) CompleteLightingEditorDraft(configuration);
                 TrackLightingLocalTarget(configuration);
                 pendingProfileConfiguration = null;
             }
             importedLightingProfile = profile;
-            LightingStatusText = applied > 0
-                ? $"{profile.Name}键盘方案已应用并回读。"
-                : string.IsNullOrWhiteSpace(lastReason) ? $"{profile.Name}没有可应用的已发现分区。" : lastReason;
+            ShowLightingStatus(applied > 0
+                ? partlyConfirmed ?? $"{profile.Name}键盘方案已应用并回读。"
+                : string.IsNullOrWhiteSpace(lastReason) ? $"{profile.Name}没有可应用的已发现分区。" : lastReason, applied > 0 ? PageStatusKind.Done : PageStatusKind.Attention);
             StatusMessage = LightingStatusText;
             LoadLightingEditor(SelectedLightingZone);
         }
@@ -716,7 +721,7 @@ public sealed partial class MainWindowViewModel
                 if (SelectedLightingZone == failedConfiguration.Zone)
                     LoadLightingEditor(failedConfiguration.Zone);
             }
-            LightingStatusText = $"应用灯光方案失败：{exception.Message}";
+            ShowLightingStatus($"应用灯光方案失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -727,11 +732,11 @@ public sealed partial class MainWindowViewModel
             var profile = BuildLightingDraft("my-lighting", "我的灯光方案");
             lightingProfileStore.Save(profile);
             importedLightingProfile = profile;
-            LightingStatusText = "我的灯光方案已保存；可继续导出为 .revolight.json 分享。";
+            ShowLightingStatus("我的灯光方案已保存；可继续导出为 .revolight.json 分享。", PageStatusKind.Done);
         }
         catch (Exception exception)
         {
-            LightingStatusText = $"保存灯光方案失败：{exception.Message}";
+            ShowLightingStatus($"保存灯光方案失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -744,11 +749,11 @@ public sealed partial class MainWindowViewModel
             SelectedLightingZone = LightingZone.Keyboard;
             LoadLightingConfiguration(keyboard,
                 lightingZoneStates.GetValueOrDefault(LightingZone.Keyboard)?.SupportedEffects ?? [keyboard.Effect]);
-            LightingStatusText = $"已载入 {importedLightingProfile.Name}；确认参数后点击应用并回读。";
+            ShowLightingStatus($"已载入 {importedLightingProfile.Name}；确认参数后点击应用并回读。", PageStatusKind.Done);
         }
         catch (Exception exception)
         {
-            LightingStatusText = $"导入灯光方案失败：{exception.Message}";
+            ShowLightingStatus($"导入灯光方案失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -758,11 +763,11 @@ public sealed partial class MainWindowViewModel
         {
             var profile = importedLightingProfile ?? BuildLightingDraft("my-lighting", "我的灯光方案");
             lightingProfileStore.Export(path, profile);
-            LightingStatusText = $"已导出 {profile.Name}。";
+            ShowLightingStatus($"已导出 {profile.Name}。", PageStatusKind.Done);
         }
         catch (Exception exception)
         {
-            LightingStatusText = $"导出灯光方案失败：{exception.Message}";
+            ShowLightingStatus($"导出灯光方案失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 
@@ -809,6 +814,8 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(CanApplyLighting));
         OnPropertyChanged(nameof(CanToggleSelectedLightingZonePower));
         OnPropertyChanged(nameof(CanApplyLightingSleepTimer));
+        OnPropertyChanged(nameof(HasSeveralLightingZones));
+        OnPropertyChanged(nameof(HomeLightingState));
     }
 
     private void LoadLightingEditor(LightingZone zone)
@@ -893,16 +900,16 @@ public sealed partial class MainWindowViewModel
             if (profile is null) return;
             if (!LightingProfileCatalog.Validate(profile, out var reason))
             {
-                LightingStatusText = $"已保存的灯光方案无效：{reason}";
+                ShowLightingStatus($"已保存的灯光方案无效：{reason}", PageStatusKind.Attention);
                 return;
             }
 
             importedLightingProfile = profile;
-            LightingStatusText = $"已恢复 {profile.Name}；打开灯光页后可显式应用。";
+            ShowLightingStatus($"已恢复 {profile.Name}；打开灯光页后可显式应用。", PageStatusKind.Waiting);
         }
         catch (Exception exception)
         {
-            LightingStatusText = $"恢复已保存灯光方案失败：{exception.Message}";
+            ShowLightingStatus($"恢复已保存灯光方案失败：{exception.Message}", PageStatusKind.Attention);
         }
     }
 

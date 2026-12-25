@@ -83,10 +83,10 @@ public sealed partial class MainWindowViewModel
             if (!IsCurrentCoolerRequest(revision) || !MayAutoConnectCooler ||
                 state is not { HasConnectionReadback: true, Connected: false }) return;
             if (previousDeadline is { } end && utcNow() >= end && liquidCoolingReconnect.Deadline is null)
-                LiquidCoolingStatusText = "水冷重连等待已超过10分钟；请手动连接。";
+                ShowStatus(HomeDrawer.LiquidCooling, "水冷重连等待已超过10分钟；请手动连接。", PageStatusKind.Attention);
             if (liquidCoolingReconnect.Deadline is null) return;
 
-            if (previousDeadline is null) LiquidCoolingStatusText = "水冷意外断开；10分钟内每3秒尝试重连同一设备。";
+            if (previousDeadline is null) ShowStatus(HomeDrawer.LiquidCooling, "水冷意外断开；10分钟内每3秒尝试重连同一设备。", PageStatusKind.Attention);
             var recovered = await liquidCoolingReconnect.TryReconnectAsync(quickControlsController.ReadLiquidCoolingAsync,
                 async (device, token) => IsCurrentCoolerRequest(revision) && MayAutoConnectCooler &&
                     SameCooler(device, SelectedLiquidCoolingDeviceId)
@@ -97,7 +97,7 @@ public sealed partial class MainWindowViewModel
             {
                 await ReadCoolingLinkAsync(recovered.State, "recovery", revision, cancellationToken);
                 if (IsCurrentCoolerRequest(revision) && IsLiquidCoolingConnected && windowsLiquidCoolingConnected == true)
-                    LiquidCoolingStatusText = "水冷已自动重连。";
+                    ShowStatus(HomeDrawer.LiquidCooling, "水冷已自动重连。", PageStatusKind.Done);
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
@@ -153,7 +153,7 @@ public sealed partial class MainWindowViewModel
             if (IsCurrentCoolerRequest(revision))
             {
                 await ReadCoolingLinkAsync(null, source, revision, token);
-                LiquidCoolingStatusText = $"读取水冷状态失败：{exception.Message}";
+                ShowStatus(HomeDrawer.LiquidCooling, $"读取水冷状态失败：{exception.Message}", PageStatusKind.Attention);
             }
             return ControlResult.Rejected("水冷状态未确认。");
         }
@@ -202,7 +202,7 @@ public sealed partial class MainWindowViewModel
         IsLiquidCoolingBusy = true;
         var result = await ConnectSelectedCoolerAsync(device, false, revision, token);
         if (IsCurrentCoolerRequest(revision))
-            LiquidCoolingStatusText = result.Succeeded ? $"自动连接：{result.Reason}" : result.Reason;
+            ShowStatus(HomeDrawer.LiquidCooling, result.Succeeded ? $"自动连接：{result.Reason}" : result.Reason, KindOf(result));
         return result;
     }
 
@@ -230,9 +230,11 @@ public sealed partial class MainWindowViewModel
             diagnostic?.Invoke("water-link", $"{source}: GCU={gcu?.ToString() ?? "unknown"}; Windows={link?.ToString() ?? "unknown"}");
         lastLoggedLink = evidence;
         nextLinkCheck = utcNow() + TimeSpan.FromSeconds(30);
+        bool wasUnavailable = liquidCoolingReadUnavailable;
         ApplyLiquidCooling(state, linkChecked: true, windows: link);
-        if (source != "periodic" || changed)
-            LiquidCoolingStatusText = LiquidCoolingConnectionStatusText;
+        // The first good read after a failed one also takes its notice away, even when the link never changed.
+        if (source != "periodic" || changed || wasUnavailable && !liquidCoolingReadUnavailable)
+            ShowStatus(HomeDrawer.LiquidCooling, LiquidCoolingConnectionStatusText, liquidCoolingReadUnavailable ? PageStatusKind.Waiting : PageStatusKind.Ready);
     }
 
     private async Task<ControlResult> ConnectSelectedCoolerAsync(string device, bool manual, long revision, CancellationToken token)
@@ -296,10 +298,12 @@ public sealed partial class MainWindowViewModel
         liquidCoolingGcuConnected = null;
         windowsLiquidCoolingConnected = null;
         diagnostic?.Invoke("water-status", "GCU read unavailable");
-        LiquidCoolingStatusText = "水冷状态未确认。";
+        ShowStatus(HomeDrawer.LiquidCooling, "水冷状态未确认。", PageStatusKind.Attention);
         OnPropertyChanged(nameof(LiquidCoolingConnectionStatusText));
         OnPropertyChanged(nameof(LiquidCoolingFanStatusText));
         OnPropertyChanged(nameof(LiquidCoolingPumpStatusText));
+        OnPropertyChanged(nameof(LiquidCoolingDeviceDetailsText));
+        OnPropertyChanged(nameof(HomeLiquidCoolingState));
         RefreshLiquidCoolingActions();
     }
 

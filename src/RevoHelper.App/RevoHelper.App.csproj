@@ -17,15 +17,23 @@
     <EnableCompressionInSingleFile>false</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
-    <Version>1.1.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.20</FileVersion>
-    <InformationalVersion>1.1.0+20261214</InformationalVersion>
+    <Version>1.1.1</Version>
+    <AssemblyVersion>1.1.1.0</AssemblyVersion>
+    <FileVersion>1.1.1.10</FileVersion>
+    <InformationalVersion>1.1.1+20261225</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Keep short-lived UI and telemetry allocations within an 8 MiB Gen 0 budget on large-cache CPUs. -->
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="8388608" />
     <Resource Include="Assets\RevoHelperLogo.png" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- LibreHardwareMonitorLib brings two native files its Windows build never uses. With any native file in the EXE,
+         each start unpacks it to a temp folder other programs can write to and looks for system DLLs there first. -->
+    <PackageReference Include="Mono.Posix.NETStandard" Version="1.0.0" ExcludeAssets="native" />
   </ItemGroup>
 
   <ItemGroup>

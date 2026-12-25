@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -9,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using RevoHelper.App.Diagnostics;
+using RevoHelper.App.Lifecycle;
 using RevoHelper.App.Presentation;
 using RevoHelper.App.Settings;
 using RevoHelper.Core.Control;
@@ -23,9 +23,6 @@ public partial class MainWindow : Window
     private double? preferredWindowTop;
     private bool applyingWindowGeometry;
     private HwndSource? windowSource;
-    private static readonly Guid ConsoleDisplayState = new("6fe69556-704a-47a0-8f24-c28d936fda47");
-    private IntPtr displayNotification;
-    private bool displayWasOff;
     private bool synchronizingProfileButtons;
     private bool refreshingLiquidCooling;
     private readonly DispatcherTimer liquidCoolingRefreshTimer;
@@ -74,9 +71,10 @@ public partial class MainWindow : Window
         SourceInitialized += (_, _) =>
         {
             windowSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            // The home page repaints infrequently. Avoid retaining a graphics device for this
+            // window while it lives in the tray. Leave the independent monitor overlay alone.
+            if (windowSource?.CompositionTarget is { } target) target.RenderMode = RenderMode.SoftwareOnly;
             windowSource?.AddHook(WindowMessageHook);
-            if (windowSource is not null)
-                displayNotification = RegisterPowerSettingNotification(windowSource.Handle, in ConsoleDisplayState, 0);
         };
         LocationChanged += Window_LocationChanged;
         ApplyWindowGeometry();
@@ -97,6 +95,7 @@ public partial class MainWindow : Window
             return;
         }
         if (systemStatusTimer.IsEnabled) return;
+        _ = ViewModel.RefreshHomeDisplayRateAsync();
         ViewModel.RefreshSystemStatus();
         systemStatusTimer.Start();
     }
@@ -111,7 +110,7 @@ public partial class MainWindow : Window
 
     private void ExitOfficialConsole_Click(object sender, RoutedEventArgs e) => _ = ViewModel.ExitOfficialConsoleNowAsync();
 
-    // Coming back from the official console, the exit pill shows what runs now. An event, not a timer.
+    // Coming back from the official console, its exit row shows what runs now. An event, not a timer.
     // The key switches are not read here: the click that brings the window back would race the read.
     protected override void OnActivated(EventArgs e)
     {
@@ -268,8 +267,8 @@ public partial class MainWindow : Window
     private void AnnouncementLink_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { Tag: string action } || AnnouncementCopy.LinkFor(action) is not { } url) return;
-        try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
-        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        try { DesktopShell.Open(url); }
+        catch (InvalidOperationException)
         {
             MessageBox.Show(this, ViewModel.SelectedUiLanguageCode == "en-US"
                 ? $"Could not open the browser. You can copy this address:\n{url}"
@@ -287,6 +286,16 @@ public partial class MainWindow : Window
     {
         ViewModel.DismissPossibleUpdateNotice();
         Announcements_Click(sender, e);
+    }
+
+    private object? monitorPressed;
+
+    // A column needs a taller preview, which moves the rows below it. The second half of a double click must not reach
+    // a switch that has just moved under the pointer.
+    private void MonitorPage_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ClickCount == 1) monitorPressed = e.Source;
+        else if (!ReferenceEquals(e.Source, monitorPressed)) e.Handled = true;
     }
 
     private void MonitorPosition_Click(object sender, RoutedEventArgs e)
@@ -428,23 +437,9 @@ public partial class MainWindow : Window
 
     private void SynchronizeLightingZoneButtons()
     {
-        foreach (var button in new[] { LightingKeyboardTab, LightingCoastTab, LightingLogoTab, LightingWaterTab })
-        {
-            var selected = button.Tag is string text && Enum.TryParse<LightingZone>(text, out var zone) &&
-                           zone == ViewModel.SelectedLightingZone;
-            if (selected)
-            {
-                button.Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#E4F7FF"));
-                button.BorderBrush = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#00A7D8"));
-                button.Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString("#007EA6"));
-            }
-            else
-            {
-                button.SetResourceReference(BackgroundProperty, "SurfaceBrush");
-                button.SetResourceReference(BorderBrushProperty, "ControlBorderBrush");
-                button.SetResourceReference(ForegroundProperty, "MutedBrush");
-            }
-        }
+        foreach (var choice in new[] { LightingKeyboardTab, LightingCoastTab, LightingLogoTab, LightingWaterTab })
+            choice.IsChecked = choice.Tag is string text && Enum.TryParse<LightingZone>(text, out var zone) &&
+                               zone == ViewModel.SelectedLightingZone;
     }
 
     private async void WinKey_Click(object sender, RoutedEventArgs e)
@@ -518,6 +513,11 @@ public partial class MainWindow : Window
     {
         if (sender is CheckBox checkBox)
             await ViewModel.SetDeepSleepAsync(checkBox.IsChecked == true, CancellationToken.None);
+    }
+
+    private void ShutdownMinutes_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: int minutes }) ViewModel.SelectedShutdownMinutes = minutes;
     }
 
     private async void ScheduleShutdown_Click(object sender, RoutedEventArgs e) =>
@@ -683,12 +683,6 @@ public partial class MainWindow : Window
             await ViewModel.SetDisplayColorAsync((DisplayColorMode)mode, CancellationToken.None);
     }
 
-    private void DisplaySettingsTab_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string value } && int.TryParse(value, out var page))
-            ViewModel.SelectDisplaySettingsPage((DisplaySettingsPage)page);
-    }
-
     private async void DisplayColorManagement_Click(object sender, RoutedEventArgs e)
     {
         if (sender is CheckBox checkBox)
@@ -713,15 +707,13 @@ public partial class MainWindow : Window
         }
     }
 
-    private void DisplayRefreshRate_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    // One click applies the rate and keeps it. The mark follows the rate read back, so a refused one goes back.
+    private async void DisplayRefreshRate_Click(object sender, RoutedEventArgs e)
     {
-        // Collection resets can temporarily select null; only a real rate updates the draft.
-        if (sender is ComboBox { SelectedItem: int rate })
-            ViewModel.SelectedDisplayRefreshRateHz = rate;
-    }
-
-    private async void ApplyDisplayRefreshRate_Click(object sender, RoutedEventArgs e) =>
+        if (sender is not FrameworkElement { DataContext: int rate }) return;
+        ViewModel.SelectedDisplayRefreshRateHz = rate;
         await ViewModel.ApplyDisplayRefreshRateAsync(CancellationToken.None);
+    }
 
     private void GpuOutputMode_Checked(object sender, RoutedEventArgs e)
     {
@@ -1107,7 +1099,11 @@ public partial class MainWindow : Window
         FanDrawerHeaderIcon.Visibility = ViewModel.ActiveDrawer is HomeDrawer.Fan
             ? Visibility.Visible
             : Visibility.Collapsed;
-        SettingsDrawerHeaderIcon.Visibility = ViewModel.ActiveDrawer is HomeDrawer.Settings or HomeDrawer.MoreProfiles or HomeDrawer.Announcements
+        SettingsDrawerHeaderIcon.Visibility = ViewModel.ActiveDrawer is HomeDrawer.Settings or HomeDrawer.MoreProfiles
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        // The about page opens from the settings, so a way back takes the place of the icon.
+        AnnouncementsBackButton.Visibility = ViewModel.ActiveDrawer is HomeDrawer.Announcements
             ? Visibility.Visible
             : Visibility.Collapsed;
         GpuOutputDrawerHeaderIcon.Visibility = ViewModel.ActiveDrawer is HomeDrawer.GpuOutput
@@ -1234,13 +1230,12 @@ public partial class MainWindow : Window
             Height = windowLayout.Height;
             Left = windowLayout.Left;
             Top = windowLayout.Top;
-            WindowScaleHint.Text = viewModel.SelectedUiLanguageCode == "en-US"
-                ? windowLayout.IsCapped
+            // The hint is only for a scale that does not fit this screen; otherwise the choice speaks for itself.
+            WindowScaleHint.Text = !windowLayout.IsCapped ? ""
+                : viewModel.SelectedUiLanguageCode == "en-US"
                     ? $"Saved {viewModel.WindowScalePercent}%; using {windowLayout.EffectiveScale * 100:0.#}% to fit this screen."
-                    : "Applies immediately; default is 100%."
-                : windowLayout.IsCapped
-                    ? $"已保存 {viewModel.WindowScalePercent}%；当前屏幕空间不足，暂按 {windowLayout.EffectiveScale * 100:0.#}% 显示。"
-                    : "选择后立即生效，默认 100%。";
+                    : $"已保存 {viewModel.WindowScalePercent}%；当前屏幕空间不足，暂按 {windowLayout.EffectiveScale * 100:0.#}% 显示。";
+            WindowScaleHint.Visibility = windowLayout.IsCapped ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { applyingWindowGeometry = false; }
     }
@@ -1260,18 +1255,6 @@ public partial class MainWindow : Window
 
     private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        // Windows sends an initial state on registration. Only an observed off -> on wakes the cooler.
-        if (message == 0x0218 && wParam == 0x8013 && lParam != IntPtr.Zero &&
-            Marshal.PtrToStructure<Guid>(lParam) == ConsoleDisplayState && Marshal.ReadInt32(lParam, 16) == sizeof(int))
-        {
-            int state = Marshal.ReadInt32(lParam, 20);
-            if (state == 0) displayWasOff = true;
-            else if (state == 1 && displayWasOff)
-            {
-                displayWasOff = false;
-                Dispatcher.BeginInvoke(() => _ = ViewModel.OnDesktopReturnAsync("display on"));
-            }
-        }
         // Work-area changes (including taskbar changes) are event-driven, never telemetry-polled.
         if (message is 0x007E or 0x001A)
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ApplyWindowGeometry));
@@ -1302,8 +1285,6 @@ public partial class MainWindow : Window
     private struct NativeRect { public int Left; public int Top; public int Right; public int Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public NativeRect Monitor; public NativeRect Work; public uint Flags; }
-    [DllImport("user32.dll")] private static extern IntPtr RegisterPowerSettingNotification(IntPtr window, in Guid setting, uint flags);
-    [DllImport("user32.dll")] private static extern bool UnregisterPowerSettingNotification(IntPtr registration);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(NativePoint point, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
@@ -1335,11 +1316,6 @@ public partial class MainWindow : Window
         Interlocked.Increment(ref customPerformanceAutoApplyVersion);
         pendingCustomPerformanceEdits.Clear();
         pendingDraggedCustomSliders.Clear();
-        if (displayNotification != IntPtr.Zero)
-        {
-            UnregisterPowerSettingNotification(displayNotification);
-            displayNotification = IntPtr.Zero;
-        }
         windowSource?.RemoveHook(WindowMessageHook);
         LocationChanged -= Window_LocationChanged;
     }
@@ -1349,7 +1325,6 @@ public partial class MainWindow : Window
         if (e.PropertyName == nameof(MainWindowViewModel.SelectedUiThemeCode))
         {
             AppTheme.Apply(Resources, ViewModel.SelectedUiThemeCode);
-            SynchronizeLightingZoneButtons();
         }
         if (e.PropertyName == nameof(MainWindowViewModel.SelectedLightingZone))
             SynchronizeLightingZoneButtons();

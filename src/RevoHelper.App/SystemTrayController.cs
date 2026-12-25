@@ -1,6 +1,7 @@
 using System.Drawing;
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using RevoHelper.App.Lifecycle;
 using RevoHelper.App.Presentation;
@@ -9,13 +10,15 @@ namespace RevoHelper.App;
 
 public sealed class SystemTrayController : IDisposable
 {
-    private readonly MainWindow window;
+    private readonly Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+    private readonly Lazy<MainWindow> home;
     private readonly MainWindowViewModel viewModel;
     private readonly Forms.NotifyIcon notifyIcon;
     private readonly Forms.ContextMenuStrip menu;
     private readonly Font boldMenuFont;
     private readonly Forms.ToolStripMenuItem showItem;
     private readonly Forms.ToolStripMenuItem exitItem;
+    private static readonly Forms.Padding ItemPadding = new(2, 4, 2, 4);
     private readonly Dictionary<TrayProfileAction, Forms.ToolStripMenuItem> profileItems = [];
     private readonly List<Image> profileImages = [];
     private bool disposed;
@@ -24,28 +27,33 @@ public sealed class SystemTrayController : IDisposable
     private bool forcedExitAsked;
     private bool exitClosing;
 
-    public SystemTrayController(MainWindow window, MainWindowViewModel viewModel)
+    public SystemTrayController(Lazy<MainWindow> home, MainWindowViewModel viewModel)
     {
-        this.window = window;
+        this.home = home;
         this.viewModel = viewModel;
         menu = new Forms.ContextMenuStrip();
         boldMenuFont = new Font(menu.Font, System.Drawing.FontStyle.Bold);
         foreach (var action in TrayProfileAction.All)
         {
+            // The custom slots are a group of their own.
+            if (action.Selection is { Mode: RevoHelper.Core.Control.PlatformMode.Custom, ProfileIndex: 1 })
+                menu.Items.Add(new Forms.ToolStripSeparator());
             var image = CreateProfileDot(action.DotColor);
             profileImages.Add(image);
-            var item = new Forms.ToolStripMenuItem(action.Label) { Image = image };
+            var item = new Forms.ToolStripMenuItem(action.Label) { Image = image, Padding = ItemPadding };
             item.Click += async (_, _) => await ApplyAsync(action).ConfigureAwait(true);
             menu.Items.Add(item);
             profileItems[action] = item;
         }
         menu.Items.Add(new Forms.ToolStripSeparator());
-        showItem = new Forms.ToolStripMenuItem();
+        showItem = new Forms.ToolStripMenuItem { Padding = ItemPadding };
         showItem.Click += (_, _) => ShowWindow();
         menu.Items.Add(showItem);
-        exitItem = new Forms.ToolStripMenuItem();
+        exitItem = new Forms.ToolStripMenuItem { Padding = ItemPadding };
         exitItem.Click += (_, _) => ExitApplication();
         menu.Items.Add(exitItem);
+        // Checked each time it opens, so it follows the theme and Windows' high contrast without listening for either.
+        menu.Opening += (_, _) => ApplyMenuTheme();
 
         notifyIcon = new Forms.NotifyIcon
         {
@@ -67,8 +75,14 @@ public sealed class SystemTrayController : IDisposable
             nameof(MainWindowViewModel.IsBasicTurboActive) or
             nameof(MainWindowViewModel.SelectedUiLanguageCode))
         {
-            window.Dispatcher.BeginInvoke(RefreshProfileMarkers);
+            dispatcher.BeginInvoke(RefreshProfileMarkers);
         }
+    }
+
+    private void ApplyMenuTheme()
+    {
+        if (Forms.SystemInformation.HighContrast) menu.RenderMode = Forms.ToolStripRenderMode.ManagerRenderMode;
+        else menu.Renderer = new TrayMenuRenderer(viewModel.SelectedUiThemeCode);
     }
 
     private void RefreshProfileMarkers()
@@ -109,7 +123,7 @@ public sealed class SystemTrayController : IDisposable
     {
         try
         {
-            var applyTask = await window.Dispatcher.InvokeAsync(() =>
+            var applyTask = await dispatcher.InvokeAsync(() =>
                 viewModel.ApplyPlatformSelectionFromTrayAsync(action.Selection, CancellationToken.None));
             await applyTask.ConfigureAwait(false);
         }
@@ -119,8 +133,10 @@ public sealed class SystemTrayController : IDisposable
         }
     }
 
-    private void ShowWindow() => window.Dispatcher.Invoke(() =>
+    private void ShowWindow() => dispatcher.Invoke(() =>
     {
+        if (disposed || exitRequested) return;
+        var window = home.Value;
         window.Show();
         if (window.WindowState is WindowState.Minimized) window.WindowState = WindowState.Normal;
         window.Activate();
@@ -133,7 +149,7 @@ public sealed class SystemTrayController : IDisposable
     // thread to finish. A note appears if the wait runs past a few seconds; from then on,
     // choosing Exit again offers a forced exit, for a change that never ends because a
     // hardware call hangs.
-    private void ExitApplication() => window.Dispatcher.BeginInvoke(new Action(async () =>
+    private void ExitApplication() => dispatcher.BeginInvoke(new Action(async () =>
     {
         if (exitClosing) return;
         if (exitRequested)
@@ -202,8 +218,12 @@ public sealed class SystemTrayController : IDisposable
     {
         if (exitClosing) return;
         exitClosing = true;
-        window.AllowApplicationClose = true;
-        window.Close();
+        if (home.IsValueCreated)
+        {
+            var window = home.Value;
+            window.AllowApplicationClose = true;
+            window.Close();
+        }
         Application.Current.Shutdown();
     }
 

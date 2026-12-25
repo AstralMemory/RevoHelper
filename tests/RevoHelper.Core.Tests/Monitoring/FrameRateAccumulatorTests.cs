@@ -118,6 +118,121 @@ public sealed class FrameRateAccumulatorTests
         Assert.Equal(FrameRateStatus.NoTarget, accumulator.GetSnapshot(Now).Status);
     }
 
+    [Fact]
+    public void SteadyFrames_OnePercentLowEqualsTheRate()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        AddFrames(accumulator, 1, 600, 1000d / 60);
+
+        var snapshot = accumulator.GetSnapshot(Now);
+
+        Assert.Equal(60d, snapshot.OnePercentLowFramesPerSecond!.Value, 6);
+    }
+
+    [Fact]
+    public void OnePercentLow_AveragesTheSlowestHundredthOfFrames()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        var time = 0d;
+        // 400 frames: every hundredth takes 50 ms, the rest 10 ms. The slowest 1% (4 frames) are the 50 ms ones.
+        for (var index = 0; index < 400; index++)
+        {
+            var interval = index % 100 == 99 ? 50d : 10d;
+            time += interval / 1000;
+            accumulator.Add(new(42, 1, time, interval), Now);
+        }
+
+        var snapshot = accumulator.GetSnapshot(Now);
+
+        Assert.Equal(20d, snapshot.OnePercentLowFramesPerSecond!.Value, 6);
+        Assert.True(snapshot.FramesPerSecond > snapshot.OnePercentLowFramesPerSecond);
+    }
+
+    [Fact]
+    public void OnePercentLow_ForgetsFramesOlderThanItsWindow()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        var time = 0d;
+        for (var index = 0; index < 100; index++) accumulator.Add(new(42, 1, time += 0.05, 50), Now);
+        for (var index = 0; index < 1100; index++) accumulator.Add(new(42, 1, time += 0.01, 10), Now);
+
+        Assert.Equal(100d, accumulator.GetSnapshot(Now).OnePercentLowFramesPerSecond!.Value, 6);
+    }
+
+    [Fact]
+    public void PauseLongerThanTwoSeconds_StartsTheLowAgain_InsteadOfShowingItAsAStutter()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        var time = 0d;
+        for (var index = 0; index < 200; index++) accumulator.Add(new(42, 1, time += 0.01, 10), Now);
+        accumulator.Add(new(42, 1, time += 3, 3000), Now);
+        for (var index = 0; index < 100; index++) accumulator.Add(new(42, 1, time += 0.01, 10), Now);
+        Assert.Null(accumulator.GetSnapshot(Now).OnePercentLowFramesPerSecond);   // counting again from the pause
+        for (var index = 0; index < 200; index++) accumulator.Add(new(42, 1, time += 0.01, 10), Now);
+
+        Assert.Equal(100d, accumulator.GetSnapshot(Now).OnePercentLowFramesPerSecond!.Value, 6);
+    }
+
+    [Fact]
+    public void OneLongFrameUnderTwoSeconds_CountsAsAStutter()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        var time = 0d;
+        for (var index = 0; index < 199; index++) accumulator.Add(new(42, 1, time += 0.01, 10), Now);
+        accumulator.Add(new(42, 1, time += 0.5, 500), Now);
+        for (var index = 0; index < 100; index++) accumulator.Add(new(42, 1, time += 0.01, 10), Now);
+
+        // 300 frames keep the slowest 3: 500, 10 and 10 ms.
+        Assert.Equal(3000d / 520, accumulator.GetSnapshot(Now).OnePercentLowFramesPerSecond!.Value, 6);
+    }
+
+    [Theory]
+    [InlineData(200, false)]
+    [InlineData(201, true)]
+    public void TheLowWaitsUntilItsSlowestOnePercentHoldsThreeFrames(int frames, bool shown)
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        var time = 0d;
+        for (var index = 0; index < frames; index++) accumulator.Add(new(42, 1, time += 0.01, index == 0 ? 90 : 10), Now);
+
+        var low = accumulator.GetSnapshot(Now).OnePercentLowFramesPerSecond;
+
+        Assert.Equal(shown, low is not null);
+        if (shown) Assert.Equal(3000d / 110, low!.Value, 6);
+    }
+
+    [Fact]
+    public void FewFrames_ShowTheRateButNoLowYet()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        AddFrames(accumulator, 1, 5, 1000d / 60);
+
+        var snapshot = accumulator.GetSnapshot(Now);
+
+        Assert.NotNull(snapshot.FramesPerSecond);
+        Assert.Null(snapshot.OnePercentLowFramesPerSecond);
+    }
+
+    [Fact]
+    public void VeryHighFrameRates_KeepTheLowWindowBounded()
+    {
+        var accumulator = new FrameRateAccumulator();
+        accumulator.SetTarget(Target);
+        var time = 0d;
+        // 2 ms frames for 10 s is 5000 frames; only the newest 4096 are kept, and the early 20 ms ones fall out.
+        for (var index = 0; index < 100; index++) accumulator.Add(new(42, 1, time += 0.02, 20), Now);
+        for (var index = 0; index < 5000; index++) accumulator.Add(new(42, 1, time += 0.002, 2), Now);
+
+        Assert.Equal(500d, accumulator.GetSnapshot(Now).OnePercentLowFramesPerSecond!.Value, 6);
+    }
+
     private static void AddFrames(FrameRateAccumulator accumulator, ulong chain, int count, double interval)
     {
         for (var index = 0; index < count; index++)

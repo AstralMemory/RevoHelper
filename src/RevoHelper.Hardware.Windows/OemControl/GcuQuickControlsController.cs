@@ -475,7 +475,10 @@ public sealed class GcuQuickControlsController : IQuickControlsController
         if (state is not null) lightingZoneCache[configuration.Zone] = state;
         if (sparseEffectAccepted)
             return new(true,
-                $"{LightingZoneLabel(configuration.Zone)}命令已发送；仅确认电源已{(configuration.Enabled ? "开启" : "关闭")}，灯效与颜色未回报，请观察实体灯。");
+                $"{LightingZoneLabel(configuration.Zone)}命令已发送；仅确认电源已{(configuration.Enabled ? "开启" : "关闭")}，灯效与颜色未回报，请观察实体灯。")
+            {
+                PartlyConfirmed = true
+            };
         if (LightingMatches(state?.Configuration, configuration))
             return new(true, $"{LightingZoneLabel(configuration.Zone)}灯效已应用并回读确认。");
 
@@ -498,7 +501,8 @@ public sealed class GcuQuickControlsController : IQuickControlsController
             return new(true,
                 $"{LightingZoneLabel(configuration.Zone)}灯效已确认；{string.Join("、", parameters.Select(parameter => parameter.Name))}未回读确认，请以实际灯光为准。")
             {
-                UnconfirmedDetail = detail
+                UnconfirmedDetail = detail,
+                PartlyConfirmed = true
             };
         return ControlResult.Rejected(
             $"{LightingZoneLabel(configuration.Zone)}命令已发送，但回读未匹配目标状态，未确认生效。") with

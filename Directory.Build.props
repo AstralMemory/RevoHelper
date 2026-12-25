@@ -6,8 +6,8 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
-    <Version>1.1.0</Version>
-    <InformationalVersion>1.1.0+20261214</InformationalVersion>
+    <Version>1.1.1</Version>
+    <InformationalVersion>1.1.1+20261225</InformationalVersion>
     <Authors>Astral Memory</Authors>
   </PropertyGroup>
 </Project>

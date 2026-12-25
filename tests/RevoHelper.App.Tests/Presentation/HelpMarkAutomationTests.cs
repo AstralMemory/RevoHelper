@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using RevoHelper.App.Controls;
 using RevoHelper.App.Presentation;
 using RevoHelper.App.Settings;
 using RevoHelper.Core.Dashboard;
@@ -36,28 +37,43 @@ public sealed class HelpMarkAutomationTests
                 window.Content = null;
                 var host = new Border { Child = viewport, DataContext = vm };
                 host.Resources.MergedDictionaries.Add(window.Resources);
-                host.Measure(new Size(940, 550));
-                host.Arrange(new Rect(0, 0, 940, 550));
+                host.Measure(new Size(940, WindowScaleGeometry.LogicalHeight));
+                host.Arrange(new Rect(0, 0, 940, WindowScaleGeometry.LogicalHeight));
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
 
-                var marks = Marks(host).ToList();
-                Assert.Equal(11, marks.Count);
-                foreach (var mark in marks)
+                // The marks that stand by themselves, and the one each explained row draws beside its title.
+                var alone = Below<HelpMark>(host).ToList();
+                var rows = Below<SettingRow>(host).Where(row => !string.IsNullOrEmpty(row.Help)).ToList();
+                Assert.Equal(4, alone.Count);
+                Assert.True(rows.Count >= 10, $"Only {rows.Count} rows explain themselves; the pages moved.");
+                foreach (var row in rows)
+                {
+                    row.ApplyTemplate();
+                    var mark = Assert.IsType<HelpMark>(row.Template.FindName("HelpPart", row));
+                    Assert.Equal(Visibility.Visible, mark.Visibility);
+                    Assert.Equal(row.Title, UIElementAutomationPeer.CreatePeerForElement(mark).GetName());
+                    Assert.Equal(row.Help, UIElementAutomationPeer.CreatePeerForElement(mark).GetHelpText());
+                    alone.Add(mark);
+                }
+                // A row without an explanation shows no mark, so Tab does not stop on an empty one.
+                var plain = Below<SettingRow>(host).First(row => string.IsNullOrEmpty(row.Help) && !string.IsNullOrEmpty(row.Title));
+                plain.ApplyTemplate();
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<HelpMark>(plain.Template.FindName("HelpPart", plain)).Visibility);
+                foreach (var mark in alone)
                 {
                     var peer = UIElementAutomationPeer.CreatePeerForElement(mark);
                     var name = peer.GetName();
                     var help = peer.GetHelpText();
-                    // Named for its row: the title just before it.
-                    var row = Assert.IsAssignableFrom<Panel>(LogicalTreeHelper.GetParent(mark));
-                    var title = Assert.IsType<TextBlock>(row.Children[row.Children.IndexOf(mark) - 1]);
+                    // Named for what it explains: the text just before it.
+                    if (LogicalTreeHelper.GetParent(mark) is StackPanel panel)
+                        Assert.Equal(Assert.IsType<TextBlock>(panel.Children[panel.Children.IndexOf(mark) - 1]).Text, name);
                     Assert.False(string.IsNullOrWhiteSpace(name));
-                    Assert.Equal(title.Text, name);
                     Assert.False(string.IsNullOrWhiteSpace(help), $"{name} has no help text.");
                     Assert.Equal(UiTextCatalog.Translate("说明", language), peer.GetLocalizedControlType());
                     Assert.Null(peer.GetChildren());
                     Assert.True(mark.Focusable);
                     Assert.Equal(true, ToolTipService.GetShowsToolTipOnKeyboardFocus(mark));
-                    if (mark.ToolTip is string tooltip) Assert.Equal(tooltip, help);
+                    Assert.Equal(mark.ToolTip, help);
                     if (language == "en-US")
                     {
                         Assert.DoesNotMatch(Han, name);
@@ -67,20 +83,12 @@ public sealed class HelpMarkAutomationTests
 
                 string Help(string name) => UIElementAutomationPeer.CreatePeerForElement(
                     Assert.IsType<HelpMark>(window.FindName(name))).GetHelpText();
+                string RowHelp(string name) => Assert.IsType<SettingRow>(window.FindName(name)).Help!;
                 string T(string text) => UiTextCatalog.Translate(text, language);
-                Assert.Equal(Assert.IsType<TextBlock>(window.FindName("RadarHelpTooltipText")).Text, Help("RadarHelp"));
-                // These tooltips bind to the window's data only once they open, so the marks carry the words.
-                Assert.Equal(vm.UiCopy.PowerModeFollowHint, Help("PowerModeFollowHelpIcon"));
-                Assert.Equal(vm.UiCopy.AutomaticUpdateCheckDescription, Help("AutomaticUpdateCheckHelpIcon"));
-                Assert.Equal($"{vm.UiCopy.ExperimentalChargeRisk}\n{vm.UiCopy.ExperimentalChargeNativeNotice}",
-                    Help("ExperimentalChargeHelpIcon"));
-                // Dynamic power reads every line of its tooltip that is not live status.
-                Assert.Equal(string.Join("\n",
-                    T("动态节能说明"), T("默认关闭 · 适用于所有性能档位"),
-                    T("空闲时临时限频，忙碌或切换档位即恢复；不改原设置。"),
-                    T("负载升高会恢复原限制；Windows 频率响应可能延迟 5–10 秒。")), Help("DynamicPowerHelpIcon"));
-                Assert.Equal(T("只退出官方控制中心的窗口和托盘这一次；手动打开或重新登录后会恢复。后台服务和 OSD 热键保留，整机模式、风扇、灯光照常可用。"),
-                    Help("OfficialConsoleExitHelpIcon"));
+                Assert.Equal(vm.UiCopy.AutomaticUpdateCheckDescription, RowHelp("AutomaticUpdateCheckRow"));
+                Assert.Equal(T("默认关闭，适用于所有性能档位。空闲时临时限频，忙碌或切换档位即恢复，不改原设置。负载升高会恢复原限制；Windows 频率响应可能延迟 5–10 秒。"), RowHelp("DynamicPowerRow"));
+                Assert.Equal(T("只退出官方控制中心的窗口和托盘这一次；手动打开或重新登录后会恢复。后台服务和 OSD 热键保留，整机模式、风扇、灯光照常可用。RevoHelper 可以与官方控制台共存，请保留 GCUBridge、GCUService 和 OSD 热键后台运行。"),
+                    RowHelp("OfficialConsoleExitRow"));
                 Assert.Equal(T("按步统一调整所有核心的电压-频率曲线。负值请求下调曲线，实际效果取决于固件。只在点“应用”时发送一次，不会自动重试；重启后本程序不会重新应用。请勿与 BIOS 或其他工具设置的曲线混用。"),
                     Help("AmdCurveHelpIcon"));
                 Assert.Equal(T("长期退出"), UIElementAutomationPeer.CreatePeerForElement(
@@ -97,12 +105,12 @@ public sealed class HelpMarkAutomationTests
 
     private static readonly Regex Han = new(@"\p{IsCJKUnifiedIdeographs}");
 
-    private static IEnumerable<HelpMark> Marks(DependencyObject root)
+    private static IEnumerable<T> Below<T>(DependencyObject root)
     {
-        if (root is HelpMark mark) yield return mark;
+        if (root is T found) yield return found;
         foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
-            foreach (var found in Marks(child))
-                yield return found;
+            foreach (var nested in Below<T>(child))
+                yield return nested;
     }
 
     private static void RunOnSta(Action action)

@@ -87,7 +87,7 @@ public sealed class GpuPowerDiagnosticReportTests
     {
         var snapshot = Snapshot(GpuPowerEcReadout.Unavailable("需要以管理员身份运行"), nvidia: []) with
         {
-            NvidiaFailure = "未找到 nvidia-smi（没有 NVIDIA 独显驱动）",
+            NvidiaFailure = "无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）",
             Nvpcf = NvpcfDevice.Missing,
             Oem = null,
             OemFailure = "读取超时",
@@ -96,7 +96,7 @@ public sealed class GpuPowerDiagnosticReportTests
 
         var report = GpuPowerDiagnosticFormatter.Format(snapshot);
 
-        Assert.Contains("显卡驱动：未找到 nvidia-smi（没有 NVIDIA 独显驱动）", report.Text);
+        Assert.Contains("显卡驱动：无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）", report.Text);
         Assert.Contains("NVPCF：未找到设备（ACPI NVDA0820）", report.Text);
         Assert.Contains("官方接口：读取超时", report.Text);
         Assert.Contains("EC：需要以管理员身份运行", report.Text);

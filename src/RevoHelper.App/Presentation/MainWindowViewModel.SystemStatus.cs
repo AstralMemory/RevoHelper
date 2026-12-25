@@ -46,11 +46,13 @@ public sealed partial class MainWindowViewModel
         {
             homeBatteryText = batteryText;
             OnPropertyChanged(nameof(HomeBatteryText));
+            NotifyPageHeaderIfOpen(HomeDrawer.Battery);
         }
         if (batterySupply != homeBatterySupplyText)
         {
             homeBatterySupplyText = batterySupply;
             OnPropertyChanged(nameof(HomeBatterySupplyText));
+            NotifyPageHeaderIfOpen(HomeDrawer.Battery);
         }
         if (batteryFraction != homeBatteryFraction)
         {

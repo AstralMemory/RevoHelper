@@ -165,10 +165,11 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
         using var captureCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
-            var path = executablePath ?? await PresentMonExecutable.EnsureExtractedAsync(cancellationToken).ConfigureAwait(false);
+            executableLock = executablePath is null
+                ? await PresentMonExecutable.OpenVerifiedAsync(PresentMonExecutable.DefaultCacheDirectory, cancellationToken).ConfigureAwait(false)
+                : new FileStream(executablePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             cancellationToken.ThrowIfCancellationRequested();
-            executableLock = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            process = new Process { StartInfo = CreateStartInfo(path, sessionName) };
+            process = new Process { StartInfo = CreateStartInfo(executableLock.Name, sessionName) };
             if (!process.Start()) throw new InvalidOperationException("FPS 采集组件未能启动。");
             job = PresentMonProcessLifetime.AttachKillOnCloseJob(process);
             var parser = new PresentMonCsvParser();

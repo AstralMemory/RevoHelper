@@ -6,6 +6,9 @@ namespace RevoHelper.Hardware.Windows.OemControl;
 
 public static class NvidiaGpuPowerLimitReader
 {
+    /// <summary>A full path: by name alone Windows looks beside RevoHelper first, and RevoHelper runs as administrator.</summary>
+    public static string ExecutablePath { get; } = Path.Combine(Environment.SystemDirectory, "nvidia-smi.exe");
+
     public static async ValueTask<double?> ReadAsync(CancellationToken cancellationToken)
     {
         var result = await RunAsync(["--query-gpu=enforced.power.limit", "--format=csv,noheader,nounits"],
@@ -25,7 +28,7 @@ public static class NvidiaGpuPowerLimitReader
         Process? process = null;
         try
         {
-            var start = new ProcessStartInfo("nvidia-smi")
+            var start = new ProcessStartInfo(ExecutablePath)
             {
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
@@ -46,7 +49,7 @@ public static class NvidiaGpuPowerLimitReader
         {
             return new(null, exception switch
             {
-                Win32Exception => "未找到 nvidia-smi（没有 NVIDIA 独显驱动）",
+                Win32Exception => "无法启动 nvidia-smi（可能没有装 NVIDIA 独显驱动）",
                 OperationCanceledException => "nvidia-smi 超时",
                 _ => $"nvidia-smi 失败：{exception.GetType().Name}"
             });

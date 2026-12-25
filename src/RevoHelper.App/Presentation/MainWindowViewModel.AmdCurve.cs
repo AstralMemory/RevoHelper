@@ -52,7 +52,7 @@ public sealed partial class MainWindowViewModel
     }
 
     public string PerformanceApplyHintText => IsAmdCurveCardVisible
-        ? "其他设置自动应用，AMD 曲线需手动应用"
+        ? "除 AMD 曲线外自动应用"
         : "调整后自动应用";
 
     public int AmdCurveDraftSteps

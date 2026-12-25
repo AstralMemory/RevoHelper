@@ -21,6 +21,7 @@ public sealed class PerformanceMonitorSettingsTests
         Assert.False(normalized.IsPositionLocked);
         Assert.True(normalized.IsAutomatic);
         Assert.Null(normalized.SelectedProgramId);
+        Assert.False(normalized.OnlyInFullScreen);
     }
 
     [Fact]
@@ -43,14 +44,15 @@ public sealed class PerformanceMonitorSettingsTests
     }
 
     [Theory]
-    [InlineData(-100, 0)]
+    [InlineData(-100, -1)]
+    [InlineData(-1, -1)]
     [InlineData(0, 0)]
     [InlineData(1, 1)]
     [InlineData(2, 2)]
     [InlineData(3, 3)]
     [InlineData(4, 4)]
     [InlineData(100, 4)]
-    public void SizePreset_IsLimitedToFiveValues(int input, int expected)
+    public void SizePreset_IsLimitedToSixValues(int input, int expected)
     {
         Assert.Equal(expected, new PerformanceMonitorSettings(SizePreset: input).Normalize().SizePreset);
     }
@@ -144,6 +146,107 @@ public sealed class PerformanceMonitorSettingsTests
             PositionPreset: (MonitorPositionPreset)999).Normalize();
         Assert.Equal(2, normalized.SchemaVersion);
         Assert.Equal(MonitorPositionPreset.TopCenter, normalized.PositionPreset);
+    }
+
+    [Fact]
+    public void OlderFiles_ShowEveryReadingInOneRow()
+    {
+        WithStore("""{"SchemaVersion":2,"Enabled":true,"SizePreset":2}""", store =>
+        {
+            var loaded = store.Load();
+            Assert.Equal(MonitorLayout.Horizontal, loaded.Layout);
+            Assert.Null(loaded.VisibleItems);
+            Assert.Equal(Enum.GetValues<MonitorItem>().ToHashSet(), loaded.Items);
+        });
+    }
+
+    [Fact]
+    public void LayoutAndChosenReadings_RoundTrip_InTheirFixedOrder()
+    {
+        WithStore(null, store =>
+        {
+            var chosen = new PerformanceMonitorSettings(Layout: MonitorLayout.Vertical)
+                .WithItem(MonitorItem.CpuUsage, false).WithItem(MonitorItem.MemoryUsed, false);
+            store.Save(chosen);
+
+            var restored = store.Load();
+            Assert.Equal(MonitorLayout.Vertical, restored.Layout);
+            Assert.False(restored.Shows(MonitorItem.CpuUsage));
+            Assert.False(restored.Shows(MonitorItem.MemoryUsed));
+            Assert.True(restored.Shows(MonitorItem.MemoryPercent));
+            Assert.Equal(Enum.GetValues<MonitorItem>().Where(item => item is not (MonitorItem.CpuUsage or MonitorItem.MemoryUsed))
+                .Select(item => item.ToString()), restored.VisibleItems!);
+        });
+    }
+
+    [Fact]
+    public void UnknownOrMissingReadings_AreIgnored_AndAnEmptyChoiceStaysEmpty()
+    {
+        var odd = new PerformanceMonitorSettings(VisibleItems: ["MemoryPercent", "Fans", "3", "fps", null!, "Fps", "Fps"]).Normalize();
+        Assert.Equal(new[] { "Fps", "MemoryPercent" }, odd.VisibleItems);
+
+        var none = new PerformanceMonitorSettings(VisibleItems: []).Normalize();
+        Assert.Empty(none.VisibleItems!);
+        Assert.Empty(none.Items);
+        Assert.Null(new PerformanceMonitorSettings().Normalize().VisibleItems);
+    }
+
+    [Fact]
+    public void UnknownLayout_FallsBackToOneRow()
+    {
+        Assert.Equal(MonitorLayout.Horizontal, new PerformanceMonitorSettings(Layout: (MonitorLayout)42).Normalize().Layout);
+    }
+
+    // V1.1.1 S6 added a size below the smallest. The saved numbers keep their sizes, so nobody's text changes with the
+    // update, and an older version that reads -1 shows its own smallest.
+    [Fact]
+    public void SmallerSize_AndFullScreenChoice_RoundTrip_AndOlderFilesKeepTheirSize()
+    {
+        WithStore("""{"SchemaVersion":2,"Enabled":true,"SizePreset":1}""", store =>
+        {
+            var older = store.Load();
+            Assert.Equal(1, older.SizePreset);
+            Assert.False(older.OnlyInFullScreen);
+            store.Save(older with { SizePreset = PerformanceMonitorSettings.SmallestSizePreset, OnlyInFullScreen = true });
+
+            var restored = store.Load();
+            Assert.Equal(-1, restored.SizePreset);
+            Assert.True(restored.OnlyInFullScreen);
+            Assert.Equal(2, restored.SchemaVersion);
+        });
+    }
+
+    // V1.1.1 S6: the column stands at the left, as in the user's reference; the wide layouts stay where they were.
+    [Fact]
+    public void Column_HasAPlaceOfItsOwn_AtTheLeftUntilItIsMoved()
+    {
+        WithStore("""{"SchemaVersion":2,"PositionPreset":2,"Left":535.3,"Top":0,"Layout":1}""", store =>
+        {
+            var rows = store.Load();
+            Assert.Equal(new(MonitorPositionPreset.TopCenter, 535.3, 0), rows.Place);
+
+            var column = rows with { Layout = MonitorLayout.Vertical };
+            Assert.Equal(new(MonitorPositionPreset.TopLeft, null, null), column.Place);
+            store.Save(column.WithPlace(new(MonitorPositionPreset.Custom, 1800, 40)));
+
+            var restored = store.Load();
+            Assert.Equal(new(MonitorPositionPreset.Custom, 1800, 40), restored.Place);
+            Assert.Equal(rows.Place, (restored with { Layout = MonitorLayout.Horizontal }).Place);
+            Assert.Equal(rows.Place, (restored with { Layout = MonitorLayout.TwoRows }).Place);
+
+            var moved = (restored with { Layout = MonitorLayout.TwoRows }).WithPlace(new(MonitorPositionPreset.BottomRight, null, null));
+            Assert.Equal(MonitorPositionPreset.BottomRight, moved.PositionPreset);
+            Assert.Equal(new(MonitorPositionPreset.Custom, 1800, 40), (moved with { Layout = MonitorLayout.Vertical }).Place);
+        });
+    }
+
+    [Fact]
+    public void ColumnPlace_RejectsUnknownPresetsAndNonFiniteCorners()
+    {
+        var odd = new PerformanceMonitorSettings(Layout: MonitorLayout.Vertical, ColumnPositionPreset: (MonitorPositionPreset)42,
+            ColumnLeft: double.NaN, ColumnTop: double.NegativeInfinity).Normalize();
+
+        Assert.Equal(new(MonitorPositionPreset.TopLeft, null, null), odd.Place);
     }
 
     private static void WithStore(string? json, Action<PerformanceMonitorSettingsStore> check)

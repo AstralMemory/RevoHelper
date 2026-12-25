@@ -84,7 +84,8 @@ public static class UiTextCatalog
         Rule(@"^(按键与设备状态|电源与电池状态|按键状态|设备开关状态|键盘灯光状态|电池保护状态|电源设置状态|快捷设置状态|充电上限状态)读取失败：(.+)$", m => TranslateKnown(m.Groups[1].Value) + " could not be read: " + TranslateStatusDetails(m.Groups[2].Value)),
         Rule(@"^(按键状态|设备开关状态|键盘灯光状态|电池保护状态|电源设置状态|快捷设置状态|充电上限状态)未返回可识别状态。$", m => TranslateKnown(m.Groups[1].Value) + " did not return a recognized status."),
         PrefixedRule("未运行：", @"(.+)\n启动后会自动匹配该程序。$", m => $"Not running: {m.Groups[1].Value}\nIt will be matched when it starts."),
-        PrefixedRule("当前：", @"([^\n]+)\n([\s\S]+)$", m => $"Current: {m.Groups[1].Value}\n{TranslateKnown(m.Groups[2].Value)}"),
+        PrefixedRule("正在测量：", @"([^\n]+?)(（最近使用的程序）)?\n([\s\S]+)$", m =>
+            $"Measuring: {m.Groups[1].Value}{(m.Groups[2].Success ? " (the program used last)" : "")}\n{TranslateKnown(m.Groups[3].Value)}"),
         PrefixedRule("已设置为", @"(.+)，尚未生效 · 请点“重启”，关机再开机可能不生效$", m => $"Set to {TranslateKnown(m.Groups[1].Value)}, not active yet · Choose Restart; shutting down and powering on may not apply it"),
         PrefixedRule("已写入并回读验证：", @"(.+)；请点“重启”生效，关机再开机可能不生效。$", m => $"Saved and verified: {TranslateKnown(m.Groups[1].Value)}. Choose Restart to apply it; shutting down and powering on may not."),
         PrefixedRule("当前：", @"(.+) · 更改后需要重启生效$", m => $"Current: {TranslateKnown(m.Groups[1].Value)} · Restart after changing"),
@@ -92,10 +93,15 @@ public static class UiTextCatalog
         PrefixedRule("状态：", @"(.+)$", m => "Status: " + TranslateKnown(m.Groups[1].Value)),
         PrefixedRule("上一次切换还没完成，完成后切换到", @"(.+)…$", m => $"Switching to {TranslateKnown(m.Groups[1].Value)} after the current switch…"),
         PrefixedRule("限充正在启动或切换，完成后切换到", @"(.+)…$", m => $"Switching to {TranslateKnown(m.Groups[1].Value)} once the charge limit is ready…"),
+        Rule(@"^限充 (\d+)%$", m => $"Limit {m.Groups[1].Value}%"),
+        Rule(@"^(\d{2}:\d{2}) 关机$", m => "Off at " + m.Groups[1].Value),
+        PrefixedRule("重启后切换到", @"(.+)$", m => TranslateKnown(m.Groups[1].Value) + " after a restart"),
+        PrefixedRule("已载入：", @"(.+)$", m => "Loaded: " + m.Groups[1].Value),
+        Rule(@"^([\s\S]+) · 无法回读实际值，请重新读取。$", m => TranslateKnown(m.Groups[1].Value) + " · The actual value could not be read back; read it again."),
         PrefixedRule("添加：", @"(.+)$", m => "Added: " + m.Groups[1].Value),
         PrefixedRule("上次选择：", @"(.+)$", m => "Last selected: " + TranslateKnown(m.Groups[1].Value)),
         Rule(@"^(\d+) 秒$", m => m.Groups[1].Value + " s"),
-        Rule(@"^(\d+) 分钟$", m => m.Groups[1].Value + " min"),
+        Rule(@"^(\d+) 分钟?$", m => m.Groups[1].Value + " min"),
         Rule(@"^(\d+) 小时$", m => m.Groups[1].Value + " h"),
         Rule(@"^(\d+) 核 · (\d+) 线程$", m => $"{m.Groups[1].Value} cores · {m.Groups[2].Value} threads"),
         Rule(@"^([\d.]+) (GB|MB) 显存$", m => $"{m.Groups[1].Value} {m.Groups[2].Value} VRAM"),
@@ -108,12 +114,16 @@ public static class UiTextCatalog
         }),
         // "Draw" rather than "Discharging": the longer word leaves the bars too short to read.
         Rule(@"^ · 放电 ([\d.]+) W$", m => $" · Draw {m.Groups[1].Value} W"),
-        PrefixedRule("固件：", @"(.+) · 仪表(正常|异常)$", m => $"Firmware: {m.Groups[1].Value} · Meter {(m.Groups[2].Value == "正常" ? "normal" : "fault")}"),
-        Rule(@"^(CPU|GPU) 曲线最高温度：(\d+)℃$", m => $"{m.Groups[1].Value} curve maximum: {m.Groups[2].Value} °C"),
+        PrefixedRule("水冷箱 · 尾号 ", @"([0-9A-F:]+)$", m => "Cooler · " + m.Groups[1].Value),
+        Rule(@"^(.+) · 固件 (.+) · 仪表(正常|异常)$", m => $"{TranslateKnown(m.Groups[1].Value)} · Firmware {m.Groups[2].Value} · Meter {(m.Groups[3].Value == "正常" ? "normal" : "fault")}"),
         Rule(@"^(.+) · 风扇曲线仅供参考$", m => $"{TranslateKnown(m.Groups[1].Value)} · Reference fan curve"),
         PrefixedRule("已载入 ", @"(.+)；确认参数后点击应用并回读。$", m => $"Loaded {m.Groups[1].Value}. Check the settings, then apply."),
         PrefixedRule("已导出 ", @"(.+)。$", m => $"Exported {m.Groups[1].Value}."),
         PrefixedRule("已恢复 ", @"(.+)；打开灯光页后可显式应用。$", m => $"Restored {m.Groups[1].Value}. Open Lighting to apply it."),
+        Rule(@"^已观察 (\d+) 分钟 · 空闲 (\d+)%（需要 5 分钟、90% 以上）$", m => $"Observed {m.Groups[1].Value} min · Idle {m.Groups[2].Value}% (needs 5 min and 90%)"),
+        Rule(@"^(\d{2}:\d{2}) 已自动切到办公模式，原来是(.+)。$", m => $"{m.Groups[1].Value} Switched to Office automatically; it was {Translate(m.Groups[2].Value, "en-US")}."),
+        Rule(@"^(\d{2}:\d{2}) 自动切换没有成功：([\s\S]*)$", m => $"{m.Groups[1].Value} The automatic switch did not succeed: {Translate(m.Groups[2].Value, "en-US")}"),
+        PrefixedRule("电脑空闲，已自动切到办公模式；原来是", @"(.+)。$", m => $"Idle: switched to Office automatically; it was {Translate(m.Groups[1].Value, "en-US")}."),
         PrefixedRule("观察窗口：", @"(.+) / 600 秒 · 空闲 (.+)%$", m => $"Observation: {m.Groups[1].Value} / 600 s · Idle {m.Groups[2].Value}%"),
         PrefixedRule("已保存 ", @"(.+)%；当前屏幕空间不足，暂按 (.+)% 显示。$", m => $"Saved {m.Groups[1].Value}%; using {m.Groups[2].Value}% to fit this screen."),
         PrefixedRule("自定义模式 ", @"(\d+)$", m => "Custom " + m.Groups[1].Value),
@@ -124,7 +134,7 @@ public static class UiTextCatalog
         Rule(@"^(键盘背光|海岸灯带|LOGO 灯|水冷灯)已通过 GCU 状态事件同步。$", m => TranslateKnown(m.Groups[1].Value) + " synchronized through GCU."),
         Rule(@"^(键盘背光|海岸灯带|LOGO 灯|水冷灯)灯效已确认；([亮度速方向颜色、]+)未回读确认，请以实际灯光为准。$", m =>
             $"{TranslateKnown(m.Groups[1].Value)} effect confirmed. {m.Groups[2].Value.Replace("亮度", "brightness").Replace("速度", "speed").Replace("方向", "direction").Replace("颜色", "color").Replace("、", ", ")} not confirmed by readback; check the actual light."),
-        PrefixedRule("已发现 ", @"(\d+) 个灯光分区；调整后自动应用。$", m => $"Found {m.Groups[1].Value} lighting zones. Changes apply automatically."),
+        PrefixedRule("已发现 ", @"(\d+) 个灯光分区；调整后自动应用。$", m => $"{m.Groups[1].Value} lighting zones · Changes apply automatically"),
         PrefixedRule("发现 ", @"(\d+) 个兼容水冷设备，请选择后连接。$", m => $"Found {m.Groups[1].Value} compatible coolers. Select one to connect."),
         PrefixedRule("GCU 配置回读 · PL1 ", @"(.+) W · PL2 (.+) W · Boost (.+)$", m => $"GCU readback · PL1 {m.Groups[1].Value} W · PL2 {m.Groups[2].Value} W · Boost {m.Groups[3].Value}"),
         PrefixedRule("GCU 配置回读 · ", @"(.+) · PL1 (.+) W（(启用|未启用)） · PL2 (.+) W（(启用|未启用)）$", m => $"GCU readback · {m.Groups[1].Value} · PL1 {m.Groups[2].Value} W ({TranslateKnown(m.Groups[3].Value)}) · PL2 {m.Groups[4].Value} W ({TranslateKnown(m.Groups[5].Value)})"),
@@ -141,7 +151,7 @@ public static class UiTextCatalog
         // V1.0.5: runtime status lines of the lighting, power, display and cooler pages.
         Rule($@"^{Zone}({Alternation(ZoneEndings.Keys)})$", m => TranslateKnown(m.Groups[1].Value) + ZoneEndings[m.Groups[2].Value]),
         Rule($@"^{Zone}当前已关闭；颜色 (#[0-9A-Fa-f]{{6}}) 与灯效参数已保存，打开后自动应用。$", m => $"{TranslateKnown(m.Groups[1].Value)} is off; color {m.Groups[2].Value} and effect settings are saved and apply when it turns on."),
-        Rule($@"^{Zone}已选择 (#[0-9A-Fa-f]{{6}})；等待自动应用。$", m => $"{TranslateKnown(m.Groups[1].Value)}: {m.Groups[2].Value} selected; applying automatically."),
+        Rule($@"^{Zone}已选择 (#[0-9A-Fa-f]{{6}})；等待自动应用。$", m => $"{TranslateKnown(m.Groups[1].Value)}: {m.Groups[2].Value}, applying…"),
         Rule($@"^{Zone}已保存 (#[0-9A-Fa-f]{{6}})；打开后自动应用。$", m => $"{TranslateKnown(m.Groups[1].Value)}: {m.Groups[2].Value} saved; it applies when the zone turns on."),
         Rule($@"^未从官方状态主题发现{Zone}，未发送命令。$", m => $"{TranslateKnown(m.Groups[1].Value)} was not found in the OEM status; no command was sent."),
         Rule($@"^当前{Zone}不支持 (\w+) 灯效。$", m => $"{TranslateKnown(m.Groups[1].Value)} does not support the {m.Groups[2].Value} effect."),
@@ -329,9 +339,7 @@ public static class UiTextCatalog
 安静	Quiet
 安装 / 修复	Install / repair
 按键开关设置	Key controls
-按键行为	Key behavior
 办公→最佳能效，平衡/自定义→平衡，狂暴→最佳性能	Office: efficiency; Balanced/Custom: balanced; Turbo: performance
-保存为 Windows 默认刷新率，重启后仍生效。自动省电切换不会更改此默认值。	Save as the Windows default after restart. Automatic switching will not change this default.
 保存为我的方案	Save my preset
 背景不透明度	Background opacity
 冰海呼吸	Ice breathing
@@ -344,11 +352,8 @@ public static class UiTextCatalog
 已打开频率限制，当前为“不限”，未写入任何设置；但设置保存失败，重启后不会保留。	Frequency limit on, set to no limit: nothing was written. Saving the settings failed, so this is not kept after a restart.
 没有本程序设置的频率上限。	No frequency limit set by this app.
 橙色 #FF7000	Orange #FF7000
-持续负载的主要功耗上限	Power limit for sustained workloads
-触摸板开关	Touchpad switch
 纯核显模式	iGPU only
 此灯效使用固定配色，色块仅供预览。	This effect has fixed colors. The swatch is a preview only.
-此设备未声明支持时不可用	Unavailable unless supported by this device
 此水冷灯效使用固定颜色，不能自选配色。	This cooling effect uses fixed colors.
 当前显示器	Current display
 当前状态为注水模式	Priming is active
@@ -356,64 +361,44 @@ public static class UiTextCatalog
 导入 .revolight.json 键盘方案	Import a .revolight.json keyboard preset
 灯带	Light bar
 灯效	Effect
-登录后与睡眠唤醒时自动连接上次设备	Reconnect the last device after sign-in and wake
-登录后自动连接水冷	Connect after sign-in
-登录前自动连接	Connect before sign-in
-电池状态	Battery protection
 电源	Power
 调整后自动应用	Changes apply automatically
 顶部居中	Top center
 底部居中	Bottom center
 定时关机	Scheduled shutdown
 动态节能	Dynamic power saving
-动态节能说明	About dynamic power saving
 说明	Help
 可同时降低 CPU 功耗和温度	May also reduce CPU power use and temperature
+空闲时切到办公模式	Switch to Office when idle
+刚开始观察（需要 5 分钟、90% 以上）	Just started (needs 5 min and 90%)
+鼠标键盘 5 分钟没动、CPU 也空闲时自动切换	After 5 minutes without mouse or keyboard input, with the CPU idle too
+默认关闭。最近 5 分钟里至少 90% 的时间没有检测到高负载，才算空闲；检测到高负载，或前台程序全屏时，不会切换。每次离开只切一次，回来后不会自动切回原来的档位。	Off by default. Idle means no heavy load was seen for at least 90% of the last 5 minutes. It does not switch while a heavy load is seen or the program in front is full screen. It switches once each time you leave, and does not switch back when you return.
 独立	Discrete
 独立监控小窗 · 不注入游戏	Floating monitor · No game injection
-独立小窗 · 只读监控 · 不注入游戏	Floating window · Read-only · No game injection
 独显直连	dGPU only
 读取并控制官方键盘背光	View and control keyboard lighting
 读取官方水冷连接与控制状态	View cooling connection and controls
-短时睿频与突发负载的功耗上限	Power limit for short bursts
 断开	Disconnect
-分别设置每个区域的灯光。	Control each lighting zone separately.
 分区即时编辑	Live zone editing
-风扇会明显变响，关闭后恢复原档位。	Fans will get louder. Turn off to restore the current profile.
-负载升高会恢复原限制；Windows 频率响应可能延迟 5–10 秒。	The previous limit returns under load; Windows may take 5–10 seconds to respond.
 更安静	Quieter
 工作站模式	Workstation
 功耗由官方预设管理	Power is managed by the OEM preset
-功能键屏显提示	Function-key on-screen prompts
 关闭	Off
 关机或休眠时为兼容设备保留 USB 供电	Keep USB power available when shut down or hibernating
-关闭独显显示通路 · 仅在机型能力确认后开放	Disable discrete display output · Only on verified devices
-关机下使用 USB 供电	USB charging while off
 官方协议与状态回读均使用秒值；选择后自动应用，切换灯效不会改动此项。	Sleep time is in seconds. Changes apply automatically and are kept when switching effects.
-官方预设仅供参考，自定义模式可以调整。	OEM presets are reference-only. Switch to Custom to edit.
 还没有程序。点击“添加程序”选择它的 EXE。	No saved programs. Add a program by selecting its EXE.
-核心频率不建议超过300MHz	Core offset: exceeding 300 MHz is not recommended
 核心频率偏移	Core clock offset
 红色 #FF0000	Red #FF0000
 黄色 #FFFF00	Yellow #FFFF00
 恢复 OEM 读取值并立即应用	Restore and apply OEM values
 恢复该档位原厂默认曲线	Restore the profile's factory curve
-恢复官方默认键盘灯效	Restore the factory keyboard effect
 恢复机器默认灯光，不会应用下方自选参数。	Restore factory lighting without applying the editor values below.
-恢复水冷模块状态	Reset the cooling module
 恢复所选服务	Restore selected services
 混合输出	Hybrid
-机器最初始默认背光	Factory keyboard lighting
-机械革命官方控制台（CCUWinUI）	MECHREVO Control Center (CCUWinUI)
 集成	Integrated
 检查状态	Check status
 键盘	Keyboard
 键盘背光总开关	Keyboard lighting power
-键盘彩虹 · 平滑流动	Rainbow · Smooth flow
-键盘灯光方案	Keyboard presets
-键盘低亮静态 · 深蓝	Dim static · Deep blue
-键盘青蓝呼吸 · 低干扰	Cyan breathing · Subtle
-键盘与灯带自动熄灯	Keyboard and light-bar sleep timer
 默认背光	Default backlight
 默认方向	Default direction
 从左到右	Left to right
@@ -421,50 +406,25 @@ public static class UiTextCatalog
 从下到上	Bottom to top
 从上到下	Top to bottom
 接入电源适配器后自动启动设备	Start the laptop when AC power is connected
-解锁后可直接拖动小窗。	Unlock to drag the monitor window.
-仅本次会话持有；退出自动恢复。	Session only; restored on exit.
-生效可能延迟约 5–10 秒	Applying may take 5–10 seconds.
 仅供大致参考。用户可在风扇曲线上微调想要的噪音表现，改进温度控制。笔记本的低噪音、高性能与低温度几乎构成不可能三角。使用水冷（设备支持时）、空调冷气环境或风压式散热器等辅助散热手段，通常可以提升整机解热能力，并同时改善噪音控制、性能释放与温度表现。	A rough guide, not a benchmark. Noise, performance and temperature are a trade-off. A custom fan curve or better external cooling may improve the balance.
-仅记录主动添加的程序及操作时间，保存在本机。	Only programs you add and their selection times are saved locally.
-仅在自定义模式可调整。	Editable only in Custom mode.
-精密式触摸板	Precision touchpad
 静夜微光	Quiet night
 均衡	Balanced
 均衡模式	Balanced
 不安装也会在登录后自动连接水冷；但安装该小组件后开机登录前就能连上。	The cooler connects after sign-in even without this; install the helper to connect before sign-in.
-开启后可调整 TGP、Dynamic Boost 与频率偏移；关闭时统一锁定。	Unlocks TGP, Dynamic Boost and clock offsets. Turn off to lock all three.
 开始倒计时	Start countdown
 切换可能需要几秒，请稍候	Switching can take a few seconds.
 可能改写功耗策略；可临时停止或恢复，不会修改开机启动类型。	May change power policy. Temporary stop/restore does not change its startup type.
 可能无法调节超过机械革命官方预设的功耗 PL 值。例如平衡模式默认最高 85 W，该限制无法被突破，但可以向下调整。若想尝试自定义调整，请使用狂暴模式，或在自定义模式方案中细调。	OEM presets can impose power ceilings, such as 85 W in Balanced mode. Lower limits may work; use Turbo or Custom for more control.
-空闲时临时限频，忙碌或切换档位即恢复；不改原设置。	Temporarily limits clocks when idle. Restores when busy or changing profiles; original settings are kept.
-控制显卡可用的额外功耗，不代表实际耗电。	Controls extra GPU power headroom, not actual consumption.
-来电自动开机	Power on with AC
 蓝色 #5267FF	Blue #5267FF
-蓝牙开关	Bluetooth switch
-蓝牙设备	Bluetooth device
-蓝牙无线电	Bluetooth radio
 连接	Connect
-连接记录与说明	Connection history and notes
-连续拖动只提交最后一次结果；操作失败会保留提示。	Dragging submits the final value only. Failed operations keep their message.
 亮度	Brightness
-临时将笔记本风扇拉至最大转速	Temporarily run the laptop fans at full speed
 绿色 #24D66A	Green #24D66A
-没有可测画面时 FPS 显示为“—”，硬件信息仍会更新。	FPS shows “—” when no frames can be measured; hardware readings still update.
 每 0.5% 转速变化的延迟，范围 0–5000 ms，步长 100 ms。	Delay for each 0.5% fan-speed change: 0–5000 ms in 100 ms steps.
 面向长期连接电源的固定工作场景。	For a laptop usually connected to AC power.
-默认关闭 · 适用于所有性能档位	Off by default · Available in every profile
 默认七色	Default rainbow
-内屏由独显直接输出 · 优先游戏性能	Internal display driven by the dGPU · Gaming priority
-内置摄像头	Built-in camera
 判定与恢复规则	When it limits and restores
 其它工具	Other tools
-启用风扇独立输出	Separate CPU / GPU fans
-启用风扇转换延迟	Enable fan response delay
 强冷	Full-speed fans
-切换到自定义模式后可调整风扇。	Switch to Custom mode to edit the fans.
-切换后需重启电脑。	Restart required after switching.
-切换显卡输出后，重新打开本页刷新可用刷新率。	After changing GPU output, reopen this page to refresh available rates.
 切换后请点“重启”才会生效；开着快速启动时，关机再开机不会生效。请先保存工作，RevoHelper 不会自动重启。	Choose Restart to apply the change; with Fast Startup on, shutting down and powering on does not apply it. Save your work first. RevoHelper will not restart automatically.
 关机期间保持限充；下次打开 RevoHelper 时自动接续。	The limit stays applied while the laptop is off; RevoHelper carries on the next time it starts.
 正在启动限充并检查固件。	Starting the charge limit and checking the firmware.
@@ -490,29 +450,22 @@ RevoHelper 程序文件已被移到回收站。请退出 RevoHelper，再从保�
 切换显卡输出后需重启电脑。请先保存工作；RevoHelper 不会自动重启。	Changing GPU output requires a restart. Save your work; RevoHelper will not restart automatically.
 青蓝色 #00B0FF	Cyan #00B0FF
 取消关机	Cancel shutdown
-日常推荐 · 核显负责桌面，独显按需工作	Recommended for everyday use · dGPU wakes on demand
 散热策略档位调节	Cooling strategy
 扫描	Scan
 色彩管理	Color management
-色彩校正	Color calibration
 设备正在执行固定注水与排气流程，期间不可取消或切换其他水冷操作。	A fixed priming and air-purge sequence is running. Other cooling controls are unavailable until it finishes.
-设备重设	Reset device
 设置后会回读确认系统启动项。	The Windows startup entry is checked after saving.
 深度睡眠	Deep sleep
 剩余时间	Time remaining
-使用 Windows 原生关机提醒	Uses the Windows shutdown countdown
 使用官方背光电源控制。	Uses the OEM lighting power control.
 始终置顶	Always on top
 收起	Close panel
 手动指定	Manual
-首次注水与排气流程	Initial filling and air purge
 刷新率	Refresh rate
-刷新率由 Windows 当前显示路径实时枚举。	Available refresh rates come from the current Windows display path.
 水泵设定	Pump setting
 水冷灯	Cooler light
 水冷箱风扇设定	Cooler fan setting
 按所选时长进入深度睡眠	Enter deep sleep after the selected time
-瞬时高负载功耗墙 (PL4)	Peak power limit (PL4)
 速度	Speed
 添加程序…	Add program…
 停止所选服务	Stop selected services
@@ -522,32 +475,18 @@ RevoHelper 程序文件已被移到回收站。请退出 RevoHelper，再从保�
 未检测到电池	No battery
 处理器报告的核心电压。Intel 处理器报告的是请求电压（VID，读不到整体值时取最高的核心），实际供电电压需另行测量。	Core voltage reported by the processor. Intel processors report the voltage they request (VID; the highest core when there is no overall value), so the actual supply voltage needs a separate measurement.
 显卡驱动报告的核心电压。	Core voltage reported by the graphics driver.
-拖动图中点位，或在下方输入转速比例	Drag the curve points or enter fan percentages below
-网络摄像头开关	Camera switch
-无线网络	Wireless network
-系统工具	System tools
-显存不建议超过1000MHz	Memory offset: exceeding 1000 MHz is not recommended
 显存频率偏移	Memory clock offset
-显示功能	Display features
 显示设置	Display settings
-显示性能监控小窗	Show performance monitor
 显示样式	Appearance
 小窗位置	Monitor position
-校色模式	Color preset
 性能监控	Performance monitor
 需先在本页成功连接并记住设备，开机时也要开启水冷箱电源。安装仅创建 RevoHelper 的 SYSTEM 启动任务，不停止或禁用官方服务；移除保留日志。任务已安装不等于蓝牙连接已成功，请冷启动测试。	First connect and remember the device here, and keep it powered on during startup. Installation only creates RevoHelper's SYSTEM task; OEM services are unchanged. Removing it keeps logs. Test a cold boot to confirm the connection.
-选择机械革命显示色彩预设	Select a MECHREVO display preset
-选择刷新率 (Hz)	Refresh rate (Hz)
 颜色	Color
 耀世流光	Rainbow flow
 移除	Remove
 移除记录	Remove record
-应用并保存	Apply and save
-应用并回读	Apply and verify
-应用已载入方案	Apply loaded preset
 优先续航，适合经常依靠电池供电。	For longer battery runtime when frequently unplugged.
 由机械革命 GCU 返回兼容水冷设备，不按具体笔记本型号硬编码	Compatible coolers are reported by GCU, not selected from a laptop-model list
-游戏防误触	Avoid accidental presses in games
 右上	Top right
 右下	Bottom right
 与运行中关闭独显的“核显省电”不同。	This differs from disabling the dGPU temporarily while Windows is running.
@@ -557,18 +496,10 @@ RevoHelper 程序文件已被移到回收站。请退出 RevoHelper，再从保�
 在续航能力和电池寿命之间取得平衡。	Balances battery runtime and battery lifespan.
 暂停并恢复原限制	Pause and restore limit
 长效模式	Battery life
-只改变键盘灯光	Keyboard lighting only
-只移除这里的记录，不会删除程序文件。	Removes this record only, not the program file.
-智慧控制	Smart control
 重设	Reset
-注水模式	Priming
-专用按键行为	Dedicated key behavior
-转换延迟	Response delay
-状态详情	Status details
 紫色 #9A45FF	Purple #9A45FF
 字号	Font size
 自动跟随	Automatic
-自动跟随当前使用的程序；也可指定一个程序。	Follow the active program, or choose a saved program.
 自动刷新率	Automatic refresh rate
 最大	Max
 最近 10 分钟至少 90% 空闲时，临时限制至 3 GHz	Temporarily cap at 3 GHz after 10 minutes with at least 90% idle time
@@ -578,36 +509,38 @@ Copilot 键	Copilot key
 CPU 风扇	CPU fan
 CPU 高级性能菜单	CPU advanced controls
 CPU 温度墙	CPU temperature limit
-DC 使用最低刷新率，AC 恢复偏好刷新率	Lowest rate on battery; preferred rate on AC
 Default 保持系统和显示器当前的默认色彩行为。	Default keeps the current system and display color behavior.
-Disabled 会关闭睿频；其余选项决定 Windows 请求睿频的积极程度。写入后 RevoHelper 会延迟复查，以识别被其他程序覆盖的情况。	Disabled turns off CPU boost. Other options control how aggressively Windows requests boost. Settings are checked again after applying.
 Fn 功能键	Fn function keys
 Fn 组合 / F1–F12	Fn combinations / F1–F12
 FPS 来源	FPS source
-GPU 超性能开关	GPU tuning
 GPU 风扇	GPU fan
-Intel 平台服务（可选测试）	Intel platform services (optional test)
 Mini LED 局部调光	Mini LED local dimming
-OSD 开关	OSD switch
-PL1 · 长时功耗限制	PL1 · Sustained power limit
-PL2 · 短时功耗限制	PL2 · Short-term power limit
 RevoHelper可以与官方控制台共存，不会停用或禁用它们。GCUBridge、GCUService 与 OSD 热键后台必须继续运行。	RevoHelper can coexist with the OEM console without stopping or disabling it. GCUBridge, GCUService and OSD hotkey services must keep running.
-RevoHelper 可以与官方控制台共存。请保留 GCUBridge、GCUService 和 OSD 热键后台运行。	RevoHelper can coexist with the OEM console. Keep GCUBridge, GCUService and OSD hotkey services running.
-Wi-Fi 开关	Wi-Fi switch
 Win 键	Windows key
-Windows 处理器 Boost 策略	Windows CPU boost policy
 Windows 电源模式跟随	Follow Windows power mode
-Windows 通用功能	Windows controls
-Windows 通用最高处理器频率	Windows maximum CPU frequency
 分别限制 P 核与 E 核	Separate P-core and E-core limits
 P 核	P-cores
 E 核	E-cores
 XtuService、dptftcs 与 ipfsvc 属于 Intel 平台服务，不是机械革命控制台。	XtuService, dptftcs and ipfsvc are Intel platform services, not the MECHREVO console.
 监控字号	Monitor font size
 锁定监控小窗位置	Lock monitor position
-🔒 已锁定	🔒 Locked
-🔓 可拖动	🔓 Unlocked
+显示内容	Readings
+帧率	Frames
+温度	Temp
+占用	Usage
+功耗	Power
+频率	Clock
+硬件检测信息	Hardware readings
+已用	Used
+%占比	% used
+排布	Layout
+横排	One row
+双行	Two rows
+竖排	Column
+开启 1% Low 后，FPS 显示为“100 | 96”：竖线右边是最近 10 秒里最慢 1% 帧的帧率，越接近左边越流畅；刚开始的几秒显示“—”。	With 1% Low on, the FPS reads like "100 | 96": the number after the bar is the frame rate of the slowest 1% of frames in the last 10 seconds. The closer it is to the first number, the smoother. It shows "—" for the first few seconds.
+一项都没勾选时，小窗只显示“未选择显示内容”。	With nothing ticked, the monitor only shows "No readings selected".
 最小	Smallest
+较小	Smaller
 小	Small
 中	Medium
 大	Large
@@ -660,13 +593,6 @@ Windows 与官方服务均报告水冷已连接。	Windows and the OEM service b
 未知模式	Unknown profile
 键盘背光	Keyboard backlight
 海岸灯带	Light bar
-注水进行中	Priming…
-等待蓝牙设备扫描	Waiting for device scan
-由机械革命 GCU 扫描并识别兼容蓝牙水冷	Compatible Bluetooth coolers are discovered through MECHREVO GCU
-自定义风扇曲线	Custom fan curve
-风扇曲线参考	Reference fan curve
-调整后会自动应用；温度越高，风扇转速应越高。	Changes apply automatically. Fan speed should rise with temperature.
-官方的预设通常无法调整风扇曲线，所以仅作参考。	OEM preset fan curves are usually read-only and shown for reference.
 当前自定义模式可以调整功耗。	Power limits can be edited in this Custom profile.
 当前模式可以调整 CPU 功耗，调整后会检查是否生效。	CPU power limits can be edited and will be verified after applying.
 当前模式的功耗由官方预设管理，显示的数值仅供参考，不能调整。	Power limits are managed by the OEM preset; these values are read-only.
@@ -701,12 +627,6 @@ Windows 处理器策略或 OEM 功耗控制后端已确认可用。	Windows CPU 
 当前设备未确认支持此功能。	This feature has not been verified on this device.
 本地草稿有效 · PL1 不高于 PL2	Draft valid · PL1 does not exceed PL2
 数值无效 · 请检查 5–250 W 范围与 PL1 / PL2 顺序	Invalid values · Check the 5–250 W range and PL1 / PL2 order
-自定义模式 · CPU / GPU 高级设置	Custom · Advanced CPU / GPU settings
-调整后自动应用到当前方案。	Changes apply to the current profile automatically.
-请切换到自定义模式后调整这些参数。	Switch to Custom mode to edit these settings.
-仅在自定义模式可调整	Editable only in Custom mode
-正在读取风扇曲线…	Reading the fan curve…
-示意曲线，实际转速由电脑控制。	Reference curve; actual fan speed is controlled by the laptop.
 正在初始化设备状态…	Initializing device status…
 等待读取官方风扇表	Waiting for the fan table
 等待读取当前显卡输出模式	Waiting for GPU output mode
@@ -716,20 +636,20 @@ Windows 处理器策略或 OEM 功耗控制后端已确认可用。	Windows CPU 
 等待读取官方按键与背光状态。	Waiting for key and backlight status.
 等待读取官方水冷状态。	Waiting for cooling status.
 等待读取官方电池保护状态。	Waiting for battery protection status.
-选择色彩模式后会调用官方校准接口。	Choose a color mode to apply through the OEM interface.
 等待读取	Waiting for a reading
 打开性能调整后读取当前 OEM 模式的高级参数。	Open Performance to read the current profile's advanced settings.
 等待读取强冷状态。	Waiting for full-speed fan status.
-选择时长后由 Windows 设置关机提醒。	Choose a duration for the Windows shutdown countdown.
 等待读取 GCU 控制通道状态。	Waiting for the GCU connection status.
 OEM 功耗档案暂未读取 · 当前仅保留本地草稿	OEM power profile not yet read · Showing the local draft
-监控已关闭。	Monitor is off.
+开启小窗后才会测量帧率。	Frames are measured once the monitor is on.
 请先添加并选择一个程序；没有目标时 FPS 显示为“—”。	Add and select a program first. Without a target, FPS shows “—”.
 正在启动帧率采集…	Starting frame capture…
 显示程序提交的帧率；插帧后的帧数可能不同。	Shows application-presented frames; frame-generation results may differ.
 帧率暂不可用，硬件读数不受影响。	FPS is unavailable; hardware readings are unaffected.
 目标程序已退出，等待读取新的前台程序。	The target exited. Waiting for a new foreground program.
-等待有效帧数据；暂时无法测量时 FPS 显示为“—”。	Waiting for frames. FPS shows “—” until it can be measured.
+没有收到它的画面，FPS 显示“—”。	No frames from it yet, so FPS shows “—”.
+没有收到它的画面，FPS 显示“—”；打开游戏后会自动改测游戏。	No frames from it yet, so FPS shows “—”. Once a game is open, the game is measured instead.
+还没有可以测量的程序，FPS 显示“—”；打开游戏后会自动开始。	Nothing to measure yet, so FPS shows “—”. It starts by itself once a game is open.
 动态节能尚未连接。	Dynamic power saving is not connected.
 动态节能未启用。	Dynamic power saving is off.
 当前临时上限：3 GHz（不提高已有更低限制）	Temporary limit: 3 GHz (does not raise an existing lower limit)
@@ -749,10 +669,8 @@ RevoHelper可以与官方控制台共存，不会停用或禁用它们	RevoHelpe
 导出 RevoHelper 键盘灯光方案	Export a RevoHelper keyboard preset
 RevoHelper 键盘灯光方案 (*.revolight.json)|*.revolight.json|JSON 文件 (*.json)|*.json	RevoHelper keyboard preset (*.revolight.json)|*.revolight.json|JSON files (*.json)|*.json
 RevoHelper 键盘灯光方案 (*.revolight.json)|*.revolight.json	RevoHelper keyboard preset (*.revolight.json)|*.revolight.json
-选择后立即生效，默认 100%。	Applies immediately; default is 100%.
 关闭窗口	Close
 窗口缩放	Window scale
-设置独立监控小窗的位置和显示内容。	Choose the floating monitor's position and readings.
 单色静态	Static
 呼吸	Breathing
 波浪	Wave
@@ -858,6 +776,7 @@ GCU 已记住此设备，但扫描列表暂为空；可以点击连接重试。	
 正在准备切换整机档位…	Preparing to switch the profile…
 供电状态变了，这次档位切换已取消，请重新选择。	Power source changed; switch cancelled. Choose again.
 档位已在别处切换，这次档位切换已取消。	Profile changed elsewhere; switch cancelled.
+电脑又在使用了，没有自动切换档位。	The PC is in use again; the profile was not switched automatically.
 无法确认当前档位，这次档位切换已取消，请重新选择。	Couldn't confirm the current profile; switch cancelled. Choose again.
 限充等待超过一分钟，这次档位切换已取消，请重新选择。	Charge limit took over a minute; switch cancelled. Choose again.
 已启用水冷自动连接；登录与睡眠唤醒后会尝试连接上次设备。	Cooler auto-connect is on; the last device will be tried after sign-in and wake.
@@ -905,6 +824,7 @@ OEM 预设 PL 未写入	OEM preset power limits not written
 显示控制会话正在结束。	The display control session is ending.
 未找到内嵌的 FPS 采集组件。	The bundled FPS capture component was not found.
 FPS 采集组件未能启动。	The FPS capture component did not start.
+FPS 采集组件与内嵌内容不一致。	The FPS capture component differs from the bundled one.
 固定的程序已退出，请重新选择。	The selected program exited. Choose it again.
 当前自定义方案已切换或无法确认，已停止写入及跨方案恢复。	The custom preset changed or cannot be confirmed; writing and cross-preset restoring stopped.
 当前 CPU 功耗回读不完整或无效，已停止写入及恢复。	CPU power readback is incomplete or invalid; writing and restoring stopped.
@@ -1136,11 +1056,9 @@ FPS 采集暂不可用	FPS capture unavailable
 未选择程序	No program selected
 Windows 显示控制器未接入。	Windows display control is not connected.
 诊断报告	Diagnostic report
-用于反馈问题。仅包含软硬件型号、读数和运行记录，不含用户名、电脑名、序列号和网络地址；生成后先在下方预览，不会自动复制。	For reporting problems. Only hardware and software models, readings and logs; no user name, computer name, serial numbers or network addresses. The report shows below first and is not copied automatically.
 常规	General
 界面与窗口	Interface and window
 故障排查	Troubleshooting
-官方控制台与 Intel 平台服务	OEM console and Intel platform services
 生成简短报告	Brief report
 生成完整报告	Full report
 简短报告	Brief report
@@ -1184,11 +1102,10 @@ AMD 调校后报告	AMD post-tuning report
 没有读到 NVIDIA 驱动的功耗上限。	No NVIDIA driver power limit was read.
 休眠	Asleep
 退出官方控制台	Exit official console
-只退出官方控制中心的窗口和托盘这一次；手动打开或重新登录后会恢复。后台服务和 OSD 热键保留，整机模式、风扇、灯光照常可用。	Closes the official window and tray this once; they return when you open the app or sign in again. Its background services and OSD hotkeys keep running, so modes, fans and lighting still work.
-正在运行 · 退出	Running · Exit
+退出	Exit
 正在退出…	Exiting…
 已退出	Exited
-状态未知 · 重查	Unknown · Recheck
+重查	Check again
 已刷新官方控制台状态	Console status refreshed
 未能确认官方控制台状态	Console status unknown
 官方控制台仍在运行	Console still running
@@ -1258,5 +1175,143 @@ PCI 总线锁曾被异常释放，为安全起见放弃了本次操作，未发�
 上一次请求已按当前读数核对，本次未发送。请再点一次“应用”。	The previous request was checked against the current values; nothing was sent this time. Click Apply again.
 AMD 曲线操作还在进行，未切换档位。请稍后再试。	An AMD curve operation is still running; the profile was not switched. Try again shortly.
 AMD 曲线操作还在进行，性能设置未应用。请稍后再试。	An AMD curve operation is still running; the performance settings were not applied. Try again shortly.
+源代码与说明	Source and readme
+所有版本	All versions
+提交 Issue	Open an issue
+打不开 GitHub 时	If GitHub does not open
+开启显示小窗	Turn on the monitor
+仅在全屏下显示	Only in full screen
+打开后，前台程序占满整个屏幕（如全屏游戏、全屏视频）时小窗才出现，并保持在最前；回到桌面或普通窗口时自动隐藏。	The monitor then appears, on top, only while the program in front fills the whole screen, such as a game or a video. It hides on the desktop and over ordinary windows.
+点左边选位置；没有锁定时，也可以直接拖动小窗。	Pick a place on the left, or drag the monitor while it is unlocked.
+锁定位置	Lock position
+自己拖到的位置	Where you dragged it
+测量你正在使用的程序，换到别的程序会跟着换。	Measures the program you are using, and follows you to the next one.
+只测量你选的程序。	Measures only the program you choose.
+仅记录主动添加的程序及操作时间，保存在本机。移除只删这里的记录，不会删除程序文件。	Only programs you add and their times are saved, on this PC. Removing one deletes its entry here, not the program.
+示例数值 · 横排实际是一行，这里分成两段看	Sample values · A single line, split here to fit
+示例数值 · 改下面的设置会马上变	Sample values · Follows the settings below
+显卡	GPU
+功耗限制	Power limits
+PL1 长时功耗	PL1 sustained
+持续负载的上限	Limit under steady load
+PL2 短时功耗	PL2 short-term
+短时睿频的上限	Limit for short boosts
+PL4 瞬时功耗	PL4 peak
+瞬间冲高的上限	Limit for brief spikes
+超过官方预设的部分不会生效；想突破请用狂暴或自定义模式。	Values above the official preset have no effect. Use Turbo or Custom to go higher.
+温度与睿频	Temperature and boost
+睿频策略	Boost policy
+Windows 处理器 Boost 策略。Disabled 会关闭睿频；其余选项决定 Windows 请求睿频的积极程度。写入后 RevoHelper 会延迟复查，以识别被其他程序覆盖的情况。	The Windows processor boost policy. Disabled turns off CPU boost; the other options control how aggressively Windows requests it. Settings are checked again after applying.
+频率上限	Clock limit
+最高处理器频率	Maximum CPU clock
+仅本次运行有效，退出后恢复；约 5–10 秒生效	This session only; takes 5–10 seconds
+查看	Show
+读取详情	Readback details
+当前档位的显卡功耗由官方预设管理	The official preset manages GPU power in this mode
+切换到自定义模式后，可以调整 TGP、动态加速和频率偏移。	Switch to Custom to adjust TGP, Dynamic Boost and clock offsets.
+显卡超性能	GPU tuning
+开启后才能调整下面几项	Unlocks the settings below
+基础功耗 TGP	Base power (TGP)
+显卡的常规功耗上限	The GPU's regular power limit
+动态加速 Dynamic Boost	Dynamic Boost
+显卡可以多用的功耗，不代表实际耗电	Extra power it may use, not its actual draw
+频率偏移	Clock offsets
+核心	Core
+建议不超过 +300 MHz	Up to +300 MHz recommended
+显存	Memory
+建议不超过 +1000 MHz	Up to +1000 MHz recommended
+日常推荐：核显管桌面，独显需要时才工作	For every day: iGPU for the desktop, dGPU when needed
+内屏由独显直接输出，优先游戏性能	Drives the screen directly, for gaming
+关闭独显，只用核显；机型支持时才能选	Turns the dGPU off; only on supported models
+正在使用	In use
+重启后生效	After restart
+纯核显	iGPU only
+一键方案	One-click presets
+彩虹流动	Rainbow
+青蓝呼吸	Breathing
+低亮深蓝	Dim blue
+出厂默认	Factory
+官方灯效	Official
+我的方案	My preset
+还没有保存或导入	Nothing saved or imported yet
+应用已载入的方案，只改变键盘灯光。	Applies the loaded preset to the keyboard only.
+保存当前	Save
+导入	Import
+导出	Export
+不操作时自动熄灯	Turn off when idle
+键盘与灯带	Keyboard and light bar
+散热强度	Cooling strength
+自动	Auto
+智慧控制：由水冷箱按温度自己调节。	Smart control: the cooler adjusts itself to the temperature.
+设备	Device
+还没有水冷设备	No cooler yet
+接通水冷箱电源并靠近电脑，然后点扫描	Power the cooler, bring it close, then choose Scan
+选择水冷设备	Choose a cooler
+登录后和睡眠唤醒时，连接上次的设备	Reconnects after sign-in and after sleep
+管理	Manage
+开机登录前就连接	Connect before sign-in
+需要安装一个小组件	Needs a small helper installed
+维护	Maintenance
+注水与排气	Priming
+第一次使用或补水后运行，过程中不能取消	For first use or a refill; cannot be cancelled
+开始	Start
+进行中	Running
+重设设备	Reset device
+水冷没有反应时使用，恢复水冷模块状态	If the cooler stops responding
+无线与设备	Wireless and devices
+摄像头	Camera
+按键	Keys
+关掉可以防止游戏里误触	Off avoids accidental presses in games
+按功能键时在屏幕上显示图标	Shows an icon for function keys
+100% 不限	100% (no limit)
+官方电池保养	Official battery care
+长效	Long life
+经常用电池	Often on battery
+续航寿命兼顾	A bit of both
+工作站	Workstation
+长期插电	Always plugged in
+充电上限开着或恢复未完成时，保养模式暂不可选。	Not available while the charge limit is on or being restored.
+关机时 USB 供电	USB power while off
+接通电源自动开机	Power on with AC
+深度睡眠时长	Deep sleep delay
+点一下就切换，并保存为 Windows 默认	One click switches and keeps it
+保存为 Windows 默认刷新率，重启后仍生效；自动省电切换不会更改此默认值。可选的数值由 Windows 按当前显示路径列出，切换显卡输出后请重新打开本页。	Saved as the Windows default, so it stays after a restart; automatic switching does not change it. Windows lists the rates for the current display path, so reopen this page after changing the GPU output.
+用电池时降到最低，插电后恢复	Lowest on battery, restored on AC
+等待读取显示器状态。	Waiting for the display status.
+色彩	Color
+三角形是这个预设能显示的颜色范围	The triangle shows the colors it can display
+面板	Panel
+CPU、GPU 风扇分开控制	Separate CPU and GPU fans
+转速变化延迟	Fan response delay
+拖动圆点或直接改数值，松手后自动应用。温度越高，转速应越高；虚线是现在的温度。	Drag a point or type a value; it applies when you let go. Hotter should mean faster. The dashed line is the temperature now.
+官方预设的曲线通常不能调整，这里仅供参考；切换到自定义模式后可以修改。	Official curves usually cannot be changed and are shown for reference. Switch to Custom to edit them.
+仅供参考	For reference
+到时间由 Windows 提醒并关机	Windows warns you, then shuts down
+风扇开到最大，会明显变响；关掉后恢复原档位	Clearly louder; turn off to restore the profile
+默认关闭，适用于所有性能档位。空闲时临时限频，忙碌或切换档位即恢复，不改原设置。负载升高会恢复原限制；Windows 频率响应可能延迟 5–10 秒。	Off by default, available in every profile. Temporarily limits clocks when idle and restores them when busy or changing profiles; original settings are kept. Windows may take 5–10 seconds to respond.
+只退出官方控制中心的窗口和托盘这一次；手动打开或重新登录后会恢复。后台服务和 OSD 热键保留，整机模式、风扇、灯光照常可用。RevoHelper 可以与官方控制台共存，请保留 GCUBridge、GCUService 和 OSD 热键后台运行。	Closes the official window and tray this once; they return when you open the app or sign in again. Its background services and OSD hotkeys keep running, so modes, fans and lighting still work. RevoHelper can run alongside the official console; keep GCUBridge, GCUService and the OSD hotkey services running.
+用于反馈问题，不含个人信息；生成后先在下方预览，不会自动复制	For reporting problems, without personal data. It shows below first and is not copied automatically.
+仅包含软硬件型号、读数和运行记录，不含用户名、电脑名、序列号和网络地址。	Only hardware and software models, readings and logs; no user name, computer name, serial numbers or network addresses.
+展开	Show
+Intel 平台服务	Intel platform services
+切档没反应时，可以临时停止再恢复	If switching does nothing, stop and restore them
+键盘灯已关	Keyboard off
+注水中	Priming
+Win 键可用	Win key on
+Win 键已锁	Win key off
+限充待恢复	Limit pending
+强冷中	Fans at full
+除 AMD 曲线外自动应用	Auto-applied except AMD curve
+独立小窗 · 只读 · 不注入游戏	Floating window · Read-only · No injection
+定时关机与强冷	Shutdown timer and full-speed fans
+适用于所有性能档位	Available in every profile
+版本、更新和反馈	Version, updates and feedback
+常规、界面与故障排查	General, interface and troubleshooting
+部分状态未确认	Some states are not confirmed
+状态已读取	Status read
+现在	Now
+当前电量	Battery
+机器最初始默认背光	Factory keyboard lighting
+来电自动开机	Power on with AC
 """;
 }

@@ -1,6 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
+using System.Windows.Controls.Primitives;
 
 namespace RevoHelper.App;
 
@@ -22,22 +22,21 @@ public partial class MainWindow
         finally { toggle.GetBindingExpression(CheckBox.IsCheckedProperty)?.UpdateTarget(); }
     }
 
-    private void ExperimentalChargeLimit_Commit(object sender, MouseButtonEventArgs e) =>
-        QueueExperimentalChargeLimitCommit(sender);
-
-    private void ExperimentalChargeLimit_KeyUp(object sender, KeyEventArgs e)
+    // Only a click on a limit applies one: bindings and initialization never do. With the switch off the click just
+    // chooses the limit for when it is turned on.
+    private void ExperimentalChargeLimit_Click(object sender, RoutedEventArgs e)
     {
-        if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.PageUp or Key.PageDown or Key.Home or Key.End)
-            QueueExperimentalChargeLimitCommit(sender);
-    }
-
-    private void QueueExperimentalChargeLimitCommit(object sender)
-    {
-        // No ValueChanged handler: bindings and initialization never apply a charge limit.
-        if (!IsLoaded || sender is not Slider slider || !ViewModel.Experiments.Charge.CanChooseLimit) return;
-        slider.GetBindingExpression(Slider.ValueProperty)?.UpdateSource();
-        var version = Interlocked.Increment(ref chargeLimitCommitVersion);
-        _ = CommitExperimentalChargeLimitAsync(version);
+        if (sender is not FrameworkElement { Tag: string tag } || !int.TryParse(tag, out var index)) return;
+        var charge = ViewModel.Experiments.Charge;
+        if (IsLoaded && charge.CanChooseLimit)
+        {
+            charge.SelectedLimitIndex = index;
+            var version = Interlocked.Increment(ref chargeLimitCommitVersion);
+            _ = CommitExperimentalChargeLimitAsync(version);
+        }
+        // The marks follow the chosen limit, also when the choice was not taken.
+        foreach (var choice in new[] { ChargeLimitSixty, ChargeLimitEighty, ChargeLimitHundred })
+            choice.GetBindingExpression(ToggleButton.IsCheckedProperty)?.UpdateTarget();
     }
 
     private async Task CommitExperimentalChargeLimitAsync(long version)

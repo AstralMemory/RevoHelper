@@ -30,7 +30,7 @@ public sealed partial class MainWindowViewModelTests
         Assert.False(withoutFactory.IsAmdCurveCardVisible);
         Assert.False(otherBrand.IsAmdCurveCardVisible);
         Assert.True(listed.IsAmdCurveCardVisible);
-        Assert.Equal("其他设置自动应用，AMD 曲线需手动应用", listed.PerformanceApplyHintText);
+        Assert.Equal("除 AMD 曲线外自动应用", listed.PerformanceApplyHintText);
         // Showing the card or opening the drawer reads nothing.
         listed.OpenPerformance();
         Assert.Equal(0, factoryCalls);

@@ -473,6 +473,7 @@ public sealed class GcuQuickControlsControllerTests
         Assert.True(result.Succeeded, result.Reason);
         Assert.Contains("回读确认", result.Reason, StringComparison.Ordinal);
         Assert.Null(result.UnconfirmedDetail);
+        Assert.False(result.PartlyConfirmed);
     }
 
     [Theory]
@@ -512,6 +513,7 @@ public sealed class GcuQuickControlsControllerTests
         Assert.Contains("灯效已确认", result.Reason, StringComparison.Ordinal);
         Assert.Contains("亮度、速度、颜色未回读确认", result.Reason, StringComparison.Ordinal);
         Assert.Contains("亮度 expected 3 read 1", result.UnconfirmedDetail, StringComparison.Ordinal);
+        Assert.True(result.PartlyConfirmed);
     }
 
     [Fact]
@@ -632,6 +634,7 @@ public sealed class GcuQuickControlsControllerTests
 
         Assert.True(result.Succeeded);
         Assert.Contains("仅确认电源", result.Reason, StringComparison.Ordinal);
+        Assert.True(result.PartlyConfirmed);
         Assert.Equal(3, channel.LightingWrites.Count);
         Assert.Equal((LightingZone.CoastLightbar, "{\"function\":\"SetPower\",\"powerstatus\":1}"),
             channel.LightingWrites[0]);

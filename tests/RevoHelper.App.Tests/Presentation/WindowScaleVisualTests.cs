@@ -33,19 +33,20 @@ public sealed class WindowScaleVisualTests
             {
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
                 var notice = Assert.IsType<TextBlock>(window.FindName("FanEditingAvailabilityText"));
-                var temperature = Assert.IsType<TextBlock>(window.FindName("FanCurveTemperatureHint"));
-                Assert.Equal("官方的预设通常无法调整风扇曲线，所以仅作参考。", notice.Text);
+                var editors = Assert.IsType<ItemsControl>(window.FindName("FanPointEditors"));
+                Assert.Equal("官方预设的曲线通常不能调整，这里仅供参考；切换到自定义模式后可以修改。", notice.Text);
                 Assert.Equal("已读取官方风扇设置", vm.FanStatusText);
                 Assert.DoesNotContain("M2T1", vm.FanStatusText);
-                Assert.Equal(Visibility.Collapsed, temperature.Visibility);
                 Assert.False(vm.CanEditFanSettings);
+                Assert.False(editors.IsEnabled);
                 SaveOfflineImage(viewport, size, "final-copy-stock-fan");
                 vm.SelectProfile("custom");
                 vm.ApplyFanTable(new FanCurveTable("Profile1", true, points, points));
                 FlushLayout(viewport);
-                Assert.Equal(Visibility.Visible, temperature.Visibility);
-                Assert.Equal("CPU 曲线最高温度：85℃", temperature.Text);
-                Assert.DoesNotContain("255", temperature.Text);
+                Assert.Equal(vm.CanEditFanSettings, editors.IsEnabled);
+                // The last of the official points is a placeholder at 255 ℃; the last value names the real temperature.
+                Assert.Contains("85", vm.FanPoints[^1].TemperatureLabel, StringComparison.Ordinal);
+                Assert.DoesNotContain(vm.FanPoints, point => point.TemperatureLabel.Contains("255", StringComparison.Ordinal));
             }
             finally { window.Close(); }
         });
@@ -68,10 +69,12 @@ public sealed class WindowScaleVisualTests
             {
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, percent);
                 var scroll = Assert.IsType<ScrollViewer>(window.FindName("FanDrawerContent"));
-                var response = Assert.IsType<Border>(window.FindName("FanResponseControls"));
+                var response = Assert.IsType<ContentControl>(window.FindName("FanResponseControls"));
                 var independent = Assert.IsType<CheckBox>(window.FindName("FanIndependentOutputToggle"));
                 var slider = Assert.IsType<Slider>(window.FindName("FanTransitionSensitivitySlider"));
                 var value = Assert.IsType<TextBlock>(window.FindName("FanTransitionSensitivityValue"));
+                // The curve and its values come first; the response is at the end of the page.
+                scroll.ScrollToBottom();
                 FlushLayout(viewport);
                 Assert.Equal("5000 ms/0.5%", value.Text);
                 Assert.Equal(5000, slider.Value);
@@ -82,7 +85,7 @@ public sealed class WindowScaleVisualTests
                 Assert.True(slider.ActualWidth > 70, "The longest delay label must leave a usable slider.");
                 var valueBounds = value.TransformToAncestor(response).TransformBounds(new Rect(value.RenderSize));
                 Assert.True(valueBounds.Right <= response.ActualWidth - 4, "Delay units must stay inside their card.");
-                AssertSeparateFooter(window, scroll, viewport, size);
+                AssertPageStaysInsideTheWindow(scroll, viewport, size);
                 vm.FanTransitionSensitivity = 24;
                 FlushLayout(viewport);
                 Assert.Equal(24, slider.Value);
@@ -92,9 +95,8 @@ public sealed class WindowScaleVisualTests
 
                 var badge = Assert.IsType<Border>(window.FindName("ReleaseStatusBadge"));
                 var version = Assert.IsType<TextBlock>(window.FindName("ReleaseStatusText"));
-                Assert.Equal("V1.1.0", version.Text);
+                Assert.Equal("V1.1.1", version.Text);
                 Assert.Equal(11, version.FontSize);
-                Assert.Equal(Visibility.Collapsed, Assert.IsType<TextBlock>(window.FindName("HomeVersionFooter")).Visibility);
                 SaveOfflineImage(viewport, size, $"prerelease-fan-response-{percent}");
                 foreach (var profile in new[] { "office", "balanced", "turbo", "custom" })
                 {
@@ -129,6 +131,7 @@ public sealed class WindowScaleVisualTests
             try
             {
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
+                OpenGpuTab(window, viewport);
                 var core = Assert.IsType<Slider>(window.FindName("GpuCoreOffsetSlider"));
                 var memory = Assert.IsType<Slider>(window.FindName("GpuMemoryOffsetSlider"));
                 var tgp = Assert.IsType<Slider>(window.FindName("GpuTgpSlider"));
@@ -168,7 +171,7 @@ public sealed class WindowScaleVisualTests
     }
 
     [Fact]
-    public void UnsetShutdownUsesSmallerSimplifiedChineseWhileCountdownKeepsItsSize()
+    public void ShutdownTimer_ShowsTheChoicesUntilItIsSetAndThenTheCountdownInTheirPlace()
     {
         RunOnSta(() =>
         {
@@ -178,16 +181,25 @@ public sealed class WindowScaleVisualTests
             try
             {
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
-                var text = Assert.IsType<TextBlock>(window.FindName("ShutdownCountdownText"));
-                Assert.Equal("未设置", text.Text);
-                Assert.Equal(14, text.FontSize);
-                Assert.Equal("Microsoft YaHei UI", text.FontFamily.Source);
-                Assert.Equal("zh-CN", text.Language.IetfLanguageTag, ignoreCase: true);
+                var unset = Assert.IsType<TextBlock>(window.FindName("ShutdownUnsetText"));
+                var choices = Assert.IsType<ItemsControl>(window.FindName("ShutdownMinuteChoices"));
+                var countdown = Assert.IsType<Border>(window.FindName("ShutdownCountdownPanel"));
+                Assert.Equal("未设置", unset.Text);
+                Assert.Equal((Visibility.Visible, Visibility.Visible, Visibility.Collapsed), (unset.Visibility, choices.Visibility, countdown.Visibility));
+                var minutes = Descendants(choices).OfType<RadioButton>().ToArray();
+                Assert.Equal(vm.ShutdownMinuteOptions, minutes.Select(choice => (int)choice.DataContext));
+                Assert.Equal(vm.SelectedShutdownMinutes, Assert.Single(minutes, choice => choice.IsChecked == true).DataContext);
                 SaveOfflineImage(viewport, size, "beta022-other-polish");
-                text.DataContext = new { IsShutdownScheduled = true, ShutdownCountdownText = "00:30:00" };
+
+                var state = new { IsShutdownScheduled = true, ShutdownCountdownText = "00:30:00", ShutdownDueTimeText = "12:30" };
+                foreach (var part in new FrameworkElement[] { unset, choices, countdown }) part.DataContext = state;
                 FlushLayout(viewport);
-                Assert.Equal(UiFontExtension.Grow(16), text.FontSize);
-                Assert.Equal("Consolas", text.FontFamily.Source);
+                Assert.Equal((Visibility.Collapsed, Visibility.Collapsed, Visibility.Visible), (unset.Visibility, choices.Visibility, countdown.Visibility));
+                var text = Assert.IsType<TextBlock>(window.FindName("ShutdownCountdownText"));
+                Assert.Equal("00:30:00", text.Text);
+                Assert.Equal(18, text.FontSize);
+                Assert.StartsWith("Consolas", text.FontFamily.Source, StringComparison.Ordinal);
+                Assert.Equal("zh-CN", text.Language.IetfLanguageTag, ignoreCase: true);
             }
             finally { window.Close(); }
         });
@@ -220,29 +232,30 @@ public sealed class WindowScaleVisualTests
                     var bounds = label.TransformToAncestor(panel).TransformBounds(new Rect(label.RenderSize));
                     Assert.True(bounds.Bottom <= panel.ActualHeight - 3, $"Radar labels need space above the panel border: {name} {bounds} in {panel.ActualHeight}.");
                 }
+                OpenGpuTab(window, viewport);
                 var core = Assert.IsType<Slider>(window.FindName("GpuCoreOffsetSlider"));
                 var memory = Assert.IsType<Slider>(window.FindName("GpuMemoryOffsetSlider"));
                 Assert.True(core.IsEnabled);
                 Assert.Equal(250, core.Maximum);
                 Assert.Equal(1500, memory.Maximum);
                 var scroll = Assert.IsType<ScrollViewer>(window.FindName("PerformanceDrawerContent"));
-                Assert.IsType<Border>(window.FindName("CustomGpuAdvancedCard")).BringIntoView();
+                scroll.ScrollToBottom();
                 FlushLayout(viewport);
-                foreach (var name in new[] { "GpuCoreOffsetWarning", "GpuMemoryOffsetWarning" })
+                // Each offset names its suggested ceiling right beside its slider.
+                foreach (var (slider, note) in new[] { (core, "建议不超过 +300 MHz"), (memory, "建议不超过 +1000 MHz") })
                 {
-                    var warning = Assert.IsType<TextBlock>(window.FindName(name));
-                    Assert.Equal(Color.FromRgb(0xD9, 0x36, 0x3E), Assert.IsType<SolidColorBrush>(warning.Foreground).Color);
+                    var row = Ancestors(slider).OfType<RevoHelper.App.Controls.SettingRow>().First();
+                    var warning = Assert.IsType<TextBlock>(row.Template.FindName("NotePart", row));
+                    Assert.Equal(note, warning.Text);
                     AssertInsideScroll(warning, scroll, viewport);
+                    AssertInsideScroll(slider, scroll, viewport);
                 }
                 SaveOfflineImage(viewport, size, $"beta022-gpu-{percent}");
                 vm.SelectProfile("balanced");
                 vm.OpenMoreProfiles();
                 typeof(MainWindow).GetMethod("OpenDrawer", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(window, null);
-                var rules = Assert.IsType<TextBlock>(window.FindName("DynamicPowerRulesText"));
-                var help = Assert.IsType<HelpMark>(window.FindName("DynamicPowerHelpIcon"));
-                Assert.Same(Assert.IsType<ToolTip>(window.FindName("DynamicPowerHelpTooltip")), help.ToolTip);
                 FlushLayout(viewport);
-                Assert.InRange(rules.Text.Length, 1, 30);
+                Assert.False(string.IsNullOrEmpty(Assert.IsType<RevoHelper.App.Controls.SettingRow>(window.FindName("DynamicPowerRow")).Help));
                 SaveOfflineImage(viewport, size, $"beta022-more-profiles-{percent}");
                 Assert.Equal(0, controller.Writes);
             }
@@ -305,7 +318,7 @@ public sealed class WindowScaleVisualTests
     }
 
     [Fact]
-    public void RefreshRate_RepeatedReadAndTopologyChangeKeepSelectionWithoutValidationErrors()
+    public void RefreshRate_RepeatedReadAndTopologyChangeKeepTheMarkOnTheRateInEffect()
     {
         RunOnSta(() =>
         {
@@ -319,23 +332,26 @@ public sealed class WindowScaleVisualTests
             try
             {
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
-                var selector = Assert.IsType<ComboBox>(window.FindName("DisplayRefreshRateSelector"));
-                Assert.Equal(240, selector.SelectedItem);
+                var rates = Assert.IsType<ItemsControl>(window.FindName("DisplayRefreshRateChoices"));
+                RadioButton[] Choices() => Descendants(rates).OfType<RadioButton>().ToArray();
+                object Marked() => Assert.Single(Choices(), choice => choice.IsChecked == true).Content;
+                Assert.Equal(new object[] { 60, 240, 300 }, Choices().Select(choice => choice.Content));
+                Assert.Equal(240, Marked());
                 var changes = 0;
                 vm.DisplayRefreshRates.CollectionChanged += (_, _) => changes++;
                 vm.OpenDisplayAsync(CancellationToken.None).GetAwaiter().GetResult();
                 FlushLayout(viewport);
-                Assert.False(Validation.GetHasError(selector));
-                Assert.Equal(240, selector.SelectedItem);
+                Assert.Equal(240, Marked());
                 Assert.Equal(0, changes);
                 display.Snapshot = display.Snapshot with { AvailableRefreshRatesHz = new[] { 60, 120, 240 } };
                 vm.OpenDisplayAsync(CancellationToken.None).GetAwaiter().GetResult();
                 FlushLayout(viewport);
-                Assert.False(Validation.GetHasError(selector));
-                Assert.Equal(240, selector.SelectedItem);
-                selector.SetCurrentValue(ComboBox.SelectedItemProperty, 120);
+                Assert.Equal(new object[] { 60, 120, 240 }, Choices().Select(choice => choice.Content));
+                Assert.Equal(240, Marked());
+                // Choosing a rate for later marks nothing: only a rate read back from the display is marked.
+                vm.SelectedDisplayRefreshRateHz = 120;
                 FlushLayout(viewport);
-                Assert.Equal(120, vm.SelectedDisplayRefreshRateHz);
+                Assert.Equal(240, Marked());
                 Assert.Equal(0, display.Writes);
                 SaveOfflineImage(viewport, size, "beta008-refresh-rate");
             }
@@ -379,10 +395,18 @@ public sealed class WindowScaleVisualTests
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, percent);
                 var scroll = Assert.IsType<ScrollViewer>(window.FindName(water ? "LiquidCoolingDrawerContent" : "MoreProfilesDrawerContent"));
                 Assert.Equal(Visibility.Visible, scroll.Visibility);
+                if (water)
+                {
+                    // Rarely needed, so it is folded; the header alone says that a small component is involved.
+                    var boot = Assert.IsType<Expander>(window.FindName("BootWaterSection"));
+                    Assert.False(boot.IsExpanded);
+                    boot.IsExpanded = true;
+                    FlushLayout(viewport);
+                }
                 var target = Assert.IsType<Button>(window.FindName(water ? "BootWaterInstallButton" : "DynamicRecoverButton"));
                 target.BringIntoView(); FlushLayout(viewport);
                 AssertInsideScroll(target, scroll, viewport);
-                AssertSeparateFooter(window, scroll, viewport, size);
+                AssertPageStaysInsideTheWindow(scroll, viewport, size);
                 Assert.False(vm.Experiments.IsDynamicEnabled);
                 SaveOfflineImage(viewport, size, $"exp2-{(water ? "boot-water" : "more-profiles")}-{percent}");
             }
@@ -419,11 +443,10 @@ public sealed class WindowScaleVisualTests
                 Assert.True(details.ActualHeight > 0);
                 Assert.Equal(Visibility.Collapsed,
                     Assert.IsType<Border>(window.FindName("PerformanceValidationNotice")).Visibility);
+                // Only a preset is held to its official limits, so only a preset says so, in view without scrolling.
                 var warning = Assert.IsType<TextBlock>(window.FindName("OemPresetPowerLimitWarning"));
-                Assert.Equal(Visibility.Visible, warning.Visibility);
-                Assert.True(warning.ActualHeight > 0, "OEM warning must have a laid-out visible slot.");
-                Assert.Equal(Color.FromRgb(0xD9, 0x36, 0x3E), Assert.IsType<SolidColorBrush>(warning.Foreground).Color);
-                Assert.Contains("RevoHelper V1.1.0", Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")).Text);
+                Assert.Equal(custom ? Visibility.Collapsed : Visibility.Visible, warning.Visibility);
+                if (!custom) AssertInsideScroll(warning, scroll, viewport);
                 var label = $"beta001-performance-{(custom ? "custom" : "balanced")}-{percent}";
                 SaveOfflineImage(viewport, size, label + "-top");
 
@@ -432,16 +455,16 @@ public sealed class WindowScaleVisualTests
                 FlushLayout(viewport);
                 Assert.True(details.ActualHeight > foldedHeight, "Status details must be expandable.");
                 details.IsExpanded = false;
+                vm.IsProcessorFrequencyLimitEnabled = true;
                 scroll.ScrollToBottom();
                 FlushLayout(viewport);
-                var delay = Assert.IsType<TextBlock>(window.FindName("ProcessorFrequencyDelayWarning"));
-                Assert.Equal(Color.FromRgb(0xD9, 0x36, 0x3E), Assert.IsType<SolidColorBrush>(delay.Foreground).Color);
-                AssertInsideScroll(delay, scroll, viewport);
+                var limit = Assert.IsType<RevoHelper.App.Controls.SettingRow>(Assert.IsType<CheckBox>(window.FindName("ProcessorFrequencyLimitToggle")).Parent);
+                AssertInsideScroll(Assert.IsType<TextBlock>(limit.Template.FindName("NotePart", limit)), scroll, viewport);
                 AssertInsideScroll(Assert.IsType<TextBox>(window.FindName("ProcessorFrequencyLimitEditor")), scroll, viewport);
-                AssertSeparateFooter(window, scroll, viewport, size);
+                AssertPageStaysInsideTheWindow(scroll, viewport, size);
                 SaveOfflineImage(viewport, size, label + "-bottom");
                 var validation = Assert.IsType<Border>(window.FindName("PerformanceValidationNotice"));
-                validation.DataContext = new { IsPerformanceDraftValid = false, PerformanceValidationText = "数值无效" };
+                validation.DataContext = new { IsPerformanceDraftValid = false, CanEditPowerLimits = true, PerformanceValidationText = "数值无效" };
                 FlushLayout(viewport);
                 Assert.Equal(Visibility.Visible, validation.Visibility);
                 Assert.Equal("数值无效", Assert.IsType<TextBlock>(validation.Child).Text);
@@ -457,7 +480,7 @@ public sealed class WindowScaleVisualTests
     [InlineData(HomeDrawer.Fan, "FanDrawerContent")]
     [InlineData(HomeDrawer.DisplayColor, "DisplayColorDrawerContent")]
     [InlineData(HomeDrawer.Other, "OtherDrawerContent")]
-    public void SecondaryDrawers_RenderWithoutFooterOverlap(HomeDrawer drawer, string scrollName)
+    public void SecondaryDrawers_StayInsideTheWindow(HomeDrawer drawer, string scrollName)
     {
         RunOnSta(() =>
         {
@@ -477,7 +500,7 @@ public sealed class WindowScaleVisualTests
                 var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
                 var scroll = Assert.IsType<ScrollViewer>(window.FindName(scrollName));
                 Assert.Equal(Visibility.Visible, scroll.Visibility);
-                AssertSeparateFooter(window, scroll, viewport, size);
+                AssertPageStaysInsideTheWindow(scroll, viewport, size);
                 SaveOfflineImage(viewport, size, $"beta001-{drawer}-top");
                 scroll.ScrollToBottom();
                 FlushLayout(viewport);
@@ -503,7 +526,8 @@ public sealed class WindowScaleVisualTests
                 var viewport = Assert.IsType<Viewbox>(window.Content);
                 window.Content = null;
                 viewport.DataContext = vm;
-                var size = new Size(580 * percent / 100d, 550 * percent / 100d);
+                viewport.Resources.MergedDictionaries.Add(window.Resources);
+                var size = new Size(580 * percent / 100d, WindowScaleGeometry.LogicalHeight * percent / 100d);
                 viewport.Measure(size);
                 viewport.Arrange(new Rect(size));
                 FlushLayout(viewport);
@@ -512,7 +536,8 @@ public sealed class WindowScaleVisualTests
                 var performance = Assert.IsType<Button>(window.FindName("PerformanceEntryButton"));
                 var fan = Assert.IsType<Button>(window.FindName("FanEntryButton"));
                 var footer = Assert.IsType<Grid>(monitor.Parent);
-                var settings = Assert.Single(footer.Children.OfType<Button>(), button => Grid.GetColumn(button) == 4);
+                var settings = Assert.IsType<Button>(window.FindName("SettingsEntryButton"));
+                Assert.Same(footer, settings.Parent);
                 var previousRight = 0d;
                 foreach (var button in new[] { monitor, performance, fan, settings })
                 {
@@ -556,7 +581,9 @@ public sealed class WindowScaleVisualTests
         var viewport = Assert.IsType<Viewbox>(window.Content);
         window.Content = null;
         viewport.DataContext = vm;
-        var size = new Size(940 * percent / 100d, 550 * percent / 100d);
+        // The rows and question marks take their looks from the window.
+        viewport.Resources.MergedDictionaries.Add(window.Resources);
+        var size = new Size(940 * percent / 100d, WindowScaleGeometry.LogicalHeight * percent / 100d);
         viewport.Measure(size);
         viewport.Arrange(new Rect(size));
         FlushLayout(viewport);
@@ -577,19 +604,33 @@ public sealed class WindowScaleVisualTests
             $"{control.Name} is not reachable inside the scroll viewport.");
     }
 
-    private static void AssertSeparateFooter(MainWindow window, ScrollViewer scroll, Viewbox viewport, Size size)
+    private static void AssertPageStaysInsideTheWindow(ScrollViewer scroll, Viewbox viewport, Size size)
     {
-        var footer = Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter"));
         var visible = scroll.TransformToAncestor(viewport).TransformBounds(new Rect(scroll.RenderSize));
-        if (footer.Visibility == Visibility.Collapsed)
+        Assert.True(scroll.ActualHeight > 0 && visible.Top >= 0 && visible.Bottom <= size.Height + 1,
+            $"The page must stay inside the window: {visible} in {size}.");
+    }
+
+    // A tab's page is built when it is first opened, and only then do its controls learn whether they are enabled.
+    private static void OpenGpuTab(MainWindow window, Viewbox viewport)
+    {
+        Assert.IsType<RadioButton>(window.FindName("PerformanceGpuTab")).IsChecked = true;
+        FlushLayout(viewport);
+    }
+
+    private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)
+    {
+        for (var parent = VisualTreeHelper.GetParent(element); parent is not null; parent = VisualTreeHelper.GetParent(parent)) yield return parent;
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
         {
-            Assert.True(visible.Top >= 0 && visible.Bottom <= size.Height + 1,
-                "The drawer viewport must remain inside the window without the duplicate footer.");
-            return;
+            var child = VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
         }
-        var footerBounds = footer.TransformToAncestor(viewport).TransformBounds(new Rect(footer.RenderSize));
-        Assert.True(visible.Bottom <= footerBounds.Top);
-        Assert.True(footerBounds.Bottom <= size.Height + 1);
     }
 
     private static void SaveOfflineImage(Viewbox viewport, Size size, string name)
@@ -672,15 +713,17 @@ public sealed class WindowScaleVisualTests
     }
 
     [Fact]
-    public void BatterySleepDescription_WrapsInsideItsControlColumn()
+    public void BatteryPage_KeepsTheSleepDelayBesideItsSwitch()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "RevoHelper.App", "MainWindow.xaml");
         var document = XDocument.Load(path);
-        var sleepDescription = document.Descendants().Single(element => element.Name.LocalName == "TextBlock" &&
-            (string?)element.Attribute("Text") == "{presentation:UiText '按所选时长进入深度睡眠'}");
-        Assert.Equal("Wrap", (string?)sleepDescription.Attribute("TextWrapping"));
-        Assert.DoesNotContain(document.Descendants(), element =>
-            (string?)element.Attribute(XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml")) == "BatteryChargeLimitHint");
+        var name = XName.Get("Name", "http://schemas.microsoft.com/winfx/2006/xaml");
+        var sleep = document.Descendants().Single(element => (string?)element.Attribute(name) == "DeepSleepControlRow");
+        Assert.Equal("{presentation:UiText '按所选时长进入深度睡眠'}", (string?)sleep.Attribute("ToolTip"));
+        // The time stands right before the switch it belongs to.
+        var controls = sleep.Elements().Single().Elements().Select(element => (string?)element.Attribute(name)).ToArray();
+        Assert.Equal(new[] { "DeepSleepMinuteSelector", "DeepSleepToggle" }, controls);
+        Assert.DoesNotContain(document.Descendants(), element => (string?)element.Attribute(name) == "BatteryChargeLimitHint");
     }
 
     [Theory]
@@ -690,7 +733,7 @@ public sealed class WindowScaleVisualTests
     [InlineData(70, true)]
     [InlineData(100, true)]
     [InlineData(130, true)]
-    public void ScaledDrawers_RenderWithReachableControlsAndSeparateFooter(int percent, bool batteryPage)
+    public void ScaledDrawers_RenderWithReachableControls(int percent, bool batteryPage)
     {
         RunOnSta(() =>
         {
@@ -715,11 +758,12 @@ public sealed class WindowScaleVisualTests
                 var viewport = Assert.IsType<Viewbox>(window.Content);
                 var logicalRoot = Assert.IsType<Border>(window.FindName("WindowLogicalRoot"));
                 Assert.Equal(940d, logicalRoot.Width);
-                Assert.Equal(550d, logicalRoot.Height);
+                Assert.Equal(WindowScaleGeometry.LogicalHeight, logicalRoot.Height);
                 // Render the real XAML without showing a Window, creating App, or using hardware controllers.
                 window.Content = null;
                 viewport.DataContext = vm;
-                var size = new Size(940 * percent / 100d, 550 * percent / 100d);
+                viewport.Resources.MergedDictionaries.Add(window.Resources);
+                var size = new Size(940 * percent / 100d, WindowScaleGeometry.LogicalHeight * percent / 100d);
                 viewport.Measure(size);
                 viewport.Arrange(new Rect(size));
                 viewport.UpdateLayout();
@@ -727,7 +771,7 @@ public sealed class WindowScaleVisualTests
                 scroll.ScrollToBottom();
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                 viewport.UpdateLayout();
-                AssertSeparateFooter(window, scroll, viewport, size);
+                AssertPageStaysInsideTheWindow(scroll, viewport, size);
                 var scrollBounds = scroll.TransformToAncestor(viewport).TransformBounds(new Rect(scroll.RenderSize));
                 if (batteryPage)
                 {
@@ -736,6 +780,9 @@ public sealed class WindowScaleVisualTests
                 }
                 else
                 {
+                    // The version is the last line of the settings.
+                    AssertInsideScroll(Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")), scroll, viewport);
+                    Assert.Contains("RevoHelper V1.1.1", Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")).Text);
                     scroll.ScrollToTop();
                     Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                     viewport.UpdateLayout();

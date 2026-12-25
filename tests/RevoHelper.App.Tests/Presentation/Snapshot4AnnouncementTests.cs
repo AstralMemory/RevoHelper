@@ -170,7 +170,8 @@ public sealed class Snapshot4AnnouncementTests
 
                 foreach (var body in Descendants(scroll).OfType<TextBlock>().Where(text => text.TextWrapping == TextWrapping.Wrap && !string.IsNullOrWhiteSpace(text.Text)))
                 {
-                    Assert.True(body.ActualWidth > 150);
+                    // Copy that runs over several lines has the page's width; a short title or note may be narrow.
+                    if (body.ActualHeight > body.FontSize * 2) Assert.True(body.ActualWidth > 150, body.Text);
                     var surface = Ancestors(body).OfType<Border>().FirstOrDefault(border => border.Background is SolidColorBrush brush && brush.Color.A == 255);
                     if (surface is not null)
                         Assert.True(Contrast(ReadColor(body.Foreground), ReadColor(surface.Background)) >= 3.5,
@@ -188,10 +189,10 @@ public sealed class Snapshot4AnnouncementTests
                 Assert.Equal(monitorBefore, vm.Monitor.Preferences);
                 Assert.Equal(0, settings.SaveCount);
 
-                var entryTitle = Assert.IsType<TextBlock>(window.FindName("AnnouncementsEntryTitle"));
+                var entryRow = Assert.IsType<RevoHelper.App.Controls.SettingRow>(window.FindName("AnnouncementsEntryRow"));
+                var entryTitle = Assert.IsType<TextBlock>(entryRow.Template.FindName("TitlePart", entryRow));
+                Assert.Equal(vm.Announcements.Title, entryTitle.Text);
                 var entryDescription = Assert.IsType<TextBlock>(window.FindName("AnnouncementsEntryDescription"));
-                Assert.Equal(TextWrapping.NoWrap, entryTitle.TextWrapping);
-                Assert.Equal(TextWrapping.NoWrap, entryDescription.TextWrapping);
                 var titleRow = entryTitle.TransformToAncestor(entry).TransformBounds(new Rect(entryTitle.RenderSize));
                 var descriptionRow = entryDescription.TransformToAncestor(entry).TransformBounds(new Rect(entryDescription.RenderSize));
                 Assert.InRange(Math.Abs((titleRow.Top + titleRow.Height / 2) - (descriptionRow.Top + descriptionRow.Height / 2)), 0, .6);
@@ -268,22 +269,23 @@ public sealed class Snapshot4AnnouncementTests
         });
     }
 
+    // The title is one line beside the page's icon; the longest one must show whole, not end in "…".
     private static void AssertTitleFits(MainWindow window, Border host, string expected)
     {
         var title = Assert.IsType<TextBlock>(window.FindName("DrawerTitleText"));
         var drawer = Assert.IsType<Border>(window.FindName("DrawerPanel"));
+        var close = Assert.IsType<Button>(window.FindName("DrawerCloseButton"));
         Assert.Equal(expected, title.Text);
-        Assert.Equal(TextWrapping.Wrap, title.TextWrapping);
-        Assert.True(title.ActualWidth <= 310.1);
+        Assert.Equal(TextWrapping.NoWrap, title.TextWrapping);
         var titleBounds = title.TransformToAncestor(host).TransformBounds(new Rect(title.RenderSize));
         var drawerBounds = drawer.TransformToAncestor(host).TransformBounds(new Rect(drawer.RenderSize));
-        Assert.True(titleBounds.Left >= drawerBounds.Left && titleBounds.Right <= drawerBounds.Right - 1,
-            "The full drawer title must remain inside the left information panel.");
+        var closeBounds = close.TransformToAncestor(host).TransformBounds(new Rect(close.RenderSize));
+        Assert.True(titleBounds.Left >= drawerBounds.Left && titleBounds.Right <= closeBounds.Left,
+            "The page title must stay between the page's icon and the close button.");
         var measured = new FormattedText(title.Text, CultureInfo.CurrentUICulture, title.FlowDirection,
             new Typeface(title.FontFamily, title.FontStyle, title.FontWeight, title.FontStretch),
-            title.FontSize, title.Foreground, VisualTreeHelper.GetDpi(title).PixelsPerDip)
-        { MaxTextWidth = title.ActualWidth };
-        Assert.True(measured.Height <= title.ActualHeight + 1, "The wrapped title must keep enough vertical room for all lines.");
+            title.FontSize, title.Foreground, VisualTreeHelper.GetDpi(title).PixelsPerDip);
+        Assert.True(measured.Width <= title.ActualWidth + .5, $"\"{title.Text}\" is cut: it needs {measured.Width:0.0} and has {title.ActualWidth:0.0}.");
     }
 
     private static Rect TextInkBounds(TextBlock text, Visual ancestor)
@@ -309,7 +311,7 @@ public sealed class Snapshot4AnnouncementTests
         TextElement.SetFontFamily(host, window.FontFamily);
         TextElement.SetForeground(host, window.Foreground);
         host.Resources.MergedDictionaries.Add(window.Resources);
-        var size = new Size((drawer ? 940 : 580) * percent / 100d, 550 * percent / 100d);
+        var size = new Size((drawer ? 940 : 580) * percent / 100d, WindowScaleGeometry.LogicalHeight * percent / 100d);
         host.Measure(size);
         host.Arrange(new Rect(size));
         Flush(host);

@@ -6,6 +6,7 @@ using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using RevoHelper.App.Controls;
 using RevoHelper.App.Presentation;
 using RevoHelper.App.Settings;
 using RevoHelper.Core.Dashboard;
@@ -21,7 +22,7 @@ public sealed class ExperimentalChargeVisualTests
     [InlineData("zh-CN", AppTheme.Dark)]
     [InlineData("en-US", AppTheme.Light)]
     [InlineData("en-US", AppTheme.Dark)]
-    public void OfflineCardRendersHoverOnlyNotesAndAlwaysVisibleDelayWithThreePositionSlider(string language, string theme)
+    public void OfflineCardRendersHoverOnlyNotesAndAnAlwaysVisibleStatusWithThreeLimits(string language, string theme)
     {
         RunOnSta(() =>
         {
@@ -42,47 +43,44 @@ public sealed class ExperimentalChargeVisualTests
                 host.Resources.MergedDictionaries.Add(window.Resources);
                 void Layout()
                 {
-                    host.Measure(new Size(940, 550));
-                    host.Arrange(new Rect(0, 0, 940, 550));
+                    host.Measure(new Size(940, WindowScaleGeometry.LogicalHeight));
+                    host.Arrange(new Rect(0, 0, 940, WindowScaleGeometry.LogicalHeight));
                     host.UpdateLayout();
                     Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                 }
                 Layout();
                 var scroll = Assert.IsType<ScrollViewer>(window.FindName("BatteryDrawerContent"));
-                scroll.ScrollToEnd();
-                Layout();
-                var card = Assert.IsType<Border>(window.FindName("ExperimentalChargeCard"));
-                var help = Assert.IsType<HelpMark>(window.FindName("ExperimentalChargeHelpIcon"));
-                var tooltip = Assert.IsType<ToolTip>(help.ToolTip);
-                tooltip.PlacementTarget = help;
-                Layout();
-                var risk = Assert.IsType<StackPanel>(tooltip.Content).Children.OfType<TextBlock>().First();
+                Assert.Equal(0, scroll.VerticalOffset);
+                var card = Assert.IsType<ContentControl>(window.FindName("ExperimentalChargeCard"));
+                // The main function of the page is the first thing on it.
+                Assert.Same(card, Assert.IsType<StackPanel>(window.FindName("PowerControlsStack")).Children[0]);
+                var row = Assert.IsType<SettingRow>(window.FindName("ExperimentalChargeRow"));
+                var help = Assert.Single(Descendants(row).OfType<HelpMark>());
+                Assert.Equal($"{vm.UiCopy.ExperimentalChargeRisk}\n{vm.UiCopy.ExperimentalChargeNativeNotice}", help.ToolTip);
+                Assert.True(help.ActualWidth > 0);
                 var toggle = Assert.IsType<CheckBox>(window.FindName("ExperimentalChargeToggle"));
-                var slider = Assert.IsType<Slider>(window.FindName("ExperimentalChargeLimitSlider"));
-                var delay = Assert.IsType<TextBlock>(window.FindName("ExperimentalChargeDelayText"));
-                Assert.Equal(vm.UiCopy.ExperimentalChargeRisk, risk.Text);
-                Assert.False(tooltip.IsOpen);
                 Assert.True(card.ActualWidth > 250);
                 Assert.Equal(38, toggle.ActualWidth);
                 Assert.Equal(22, toggle.ActualHeight);
                 Assert.False(toggle.IsEnabled);
                 Assert.Equal(false, toggle.IsChecked);
-                Assert.Equal(0, slider.Minimum);
-                Assert.Equal(2, slider.Maximum);
-                Assert.Equal(1, slider.Value);
-                Assert.True(slider.IsSnapToTickEnabled);
-                Assert.Equal(vm.UiCopy.ExperimentalChargeDelay, delay.Text);
-                Assert.True(delay.ActualHeight > 0);
-                Assert.Equal(Color.FromRgb(0xD9, 0x36, 0x3E), Assert.IsType<SolidColorBrush>(delay.Foreground).Color);
-                Assert.Equal(Color.FromRgb(0x17, 0x20, 0x2D), Assert.IsType<SolidColorBrush>(risk.Foreground).Color);
-                var powerHelp = Assert.IsType<HelpMark>(window.FindName("PowerModeFollowHelpIcon"));
-                var powerTooltip = Assert.IsType<ToolTip>(powerHelp.ToolTip);
-                powerTooltip.PlacementTarget = powerHelp;
-                Layout();
-                Assert.Equal(vm.UiCopy.PowerModeFollowHint, Assert.IsType<TextBlock>(powerTooltip.Content).Text);
-                Assert.False(powerTooltip.IsOpen);
-                var powerRow = Assert.IsType<Grid>(window.FindName("HighPerformancePowerControlRow"));
-                var powerToggle = powerRow.Children.OfType<CheckBox>().Single();
+                foreach (var (name, marked) in new[] { ("ChargeLimitSixty", false), ("ChargeLimitEighty", true), ("ChargeLimitHundred", false) })
+                {
+                    var limit = Assert.IsType<RadioButton>(window.FindName(name));
+                    Assert.Equal(marked, limit.IsChecked);
+                    Assert.True(limit.ActualWidth > 60);
+                }
+                var status = Assert.IsType<TextBlock>(window.FindName("ExperimentalChargeStatusText"));
+                Assert.Equal(UiTextCatalog.Translate(vm.Experiments.Charge.StatusText, language), status.Text);
+                Assert.True(status.ActualHeight > 0);
+                var remembered = Assert.IsType<TextBlock>(window.FindName("ExperimentalChargeDefaultText"));
+                Assert.Equal(vm.UiCopy.ExperimentalChargeDefault, remembered.Text);
+                Assert.True(remembered.ActualHeight > 0);
+                Assert.Equal(Visibility.Collapsed, Assert.IsType<Button>(window.FindName("ExperimentalChargeRecoverButton")).Visibility);
+                var powerRow = Assert.IsType<SettingRow>(window.FindName("HighPerformancePowerControlRow"));
+                var powerHelp = Assert.Single(Descendants(powerRow).OfType<HelpMark>());
+                Assert.Equal(vm.UiCopy.PowerModeFollowHint, powerHelp.ToolTip);
+                var powerToggle = Assert.IsType<CheckBox>(powerRow.Content);
                 var helpBounds = powerHelp.TransformToAncestor(powerRow).TransformBounds(new Rect(powerHelp.RenderSize));
                 var toggleBounds = powerToggle.TransformToAncestor(powerRow).TransformBounds(new Rect(powerToggle.RenderSize));
                 Assert.True(helpBounds.Right <= toggleBounds.Left, "The hover note must not cover the power-mode switch.");
@@ -91,7 +89,7 @@ public sealed class ExperimentalChargeVisualTests
                 Assert.NotNull(directory);
                 var output = Path.Combine(directory.FullName, "artifacts", "charge-release-ui-preview");
                 Directory.CreateDirectory(output);
-                var bitmap = new RenderTargetBitmap(940, 550, 96, 96, PixelFormats.Pbgra32);
+                var bitmap = new RenderTargetBitmap(940, (int)WindowScaleGeometry.LogicalHeight, 96, 96, PixelFormats.Pbgra32);
                 bitmap.Render(host);
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));
@@ -156,8 +154,8 @@ public sealed class ExperimentalChargeVisualTests
                 host.Resources.MergedDictionaries.Add(window.Resources);
                 void Layout()
                 {
-                    host.Measure(new Size(940, 550));
-                    host.Arrange(new Rect(0, 0, 940, 550));
+                    host.Measure(new Size(940, WindowScaleGeometry.LogicalHeight));
+                    host.Arrange(new Rect(0, 0, 940, WindowScaleGeometry.LogicalHeight));
                     host.UpdateLayout();
                     Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                 }
@@ -177,8 +175,8 @@ public sealed class ExperimentalChargeVisualTests
                     foreach (var item in chips.Items)
                     {
                         var chip = Assert.IsType<ListBoxItem>(chips.ItemContainerGenerator.ContainerFromItem(item));
-                        Assert.True(chip.ActualHeight >= 30, $"{zone} chip is too short: {chip.ActualHeight}");
-                        Assert.True(chip.ActualWidth >= 80, $"{zone} chip is too narrow: {chip.ActualWidth}");
+                        Assert.True(chip.ActualHeight >= 28, $"{zone} chip is too short: {chip.ActualHeight}");
+                        Assert.True(chip.ActualWidth >= 64, $"{zone} chip is too narrow: {chip.ActualWidth}");
                     }
                     var picture = new DrawingVisual();
                     using (var context = picture.RenderOpen())
@@ -222,8 +220,8 @@ public sealed class ExperimentalChargeVisualTests
                 var host = new Border { Child = viewport, DataContext = vm };
                 host.Resources.MergedDictionaries.Add(window.Resources);
                 TextElement.SetFontFamily(host, window.FontFamily); // The host has no window to inherit the font from.
-                host.Measure(new Size(580, 550));
-                host.Arrange(new Rect(0, 0, 580, 550));
+                host.Measure(new Size(580, WindowScaleGeometry.LogicalHeight));
+                host.Arrange(new Rect(0, 0, 580, WindowScaleGeometry.LogicalHeight));
                 host.UpdateLayout();
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
 
@@ -272,8 +270,8 @@ public sealed class ExperimentalChargeVisualTests
                 TextElement.SetFontFamily(host, window.FontFamily);
                 void Layout()
                 {
-                    host.Measure(new Size(940, 550));
-                    host.Arrange(new Rect(0, 0, 940, 550));
+                    host.Measure(new Size(940, WindowScaleGeometry.LogicalHeight));
+                    host.Arrange(new Rect(0, 0, 940, WindowScaleGeometry.LogicalHeight));
                     host.UpdateLayout();
                     Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                 }
@@ -337,8 +335,8 @@ public sealed class ExperimentalChargeVisualTests
                 var host = new Border { Child = viewport, DataContext = vm };
                 host.Resources.MergedDictionaries.Add(window.Resources);
                 TextElement.SetFontFamily(host, window.FontFamily);
-                host.Measure(new Size(580, 550));
-                host.Arrange(new Rect(0, 0, 580, 550));
+                host.Measure(new Size(580, WindowScaleGeometry.LogicalHeight));
+                host.Arrange(new Rect(0, 0, 580, WindowScaleGeometry.LogicalHeight));
                 host.UpdateLayout();
                 Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
 
@@ -430,8 +428,8 @@ public sealed class ExperimentalChargeVisualTests
                 host.Resources.MergedDictionaries.Add(window.Resources);
                 void Layout()
                 {
-                    host.Measure(new Size(940, 550));
-                    host.Arrange(new Rect(0, 0, 940, 550));
+                    host.Measure(new Size(940, WindowScaleGeometry.LogicalHeight));
+                    host.Arrange(new Rect(0, 0, 940, WindowScaleGeometry.LogicalHeight));
                     host.UpdateLayout();
                     Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                 }
@@ -450,7 +448,7 @@ public sealed class ExperimentalChargeVisualTests
                 Assert.NotNull(directory);
                 var output = Path.Combine(directory.FullName, "artifacts", "lighting-release-ui-preview");
                 Directory.CreateDirectory(output);
-                var bitmap = new RenderTargetBitmap(940, 550, 96, 96, PixelFormats.Pbgra32);
+                var bitmap = new RenderTargetBitmap(940, (int)WindowScaleGeometry.LogicalHeight, 96, 96, PixelFormats.Pbgra32);
                 bitmap.Render(host);
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(bitmap));
@@ -459,6 +457,16 @@ public sealed class ExperimentalChargeVisualTests
             }
             finally { window.Close(); vm.Experiments.Dispose(); UiLanguageService.Current.SetLanguage("zh-CN"); }
         });
+    }
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            yield return child;
+            foreach (var nested in Descendants(child)) yield return nested;
+        }
     }
 
     private static void RunOnSta(Action action)

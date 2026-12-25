@@ -54,6 +54,9 @@ public sealed class ExperimentalControlsViewModel : INotifyPropertyChanged, IDis
     public string DynamicMessage => operationError ?? dynamicPower?.Status.Message ?? "动态节能尚未连接。";
     public string DynamicProgress => dynamicPower?.Status.IsLimited == true ? "当前临时上限：3 GHz（不提高已有更低限制）"
         : $"观察窗口：{dynamicPower?.Status.IdleSeconds ?? 0} / 600 秒 · 空闲 {dynamicPower?.Status.IdlePercent ?? 0}%";
+    /// <summary>How much of the 10 minutes of observation has passed, 0 to 100.</summary>
+    public string DynamicObserved => $"{Math.Clamp((dynamicPower?.Status.IdleSeconds ?? 0) / 6, 0, 100)}%";
+    public bool IsDynamicObserving => IsDynamicEnabled && dynamicPower?.Status.IsLimited != true;
     public bool CanManageBootWater => bootWater is not null && Volatile.Read(ref waterBusy) == 0;
     public string BootWaterMessage => waterStatus.Message;
     public string BootWaterLastResult => waterStatus.LastConnectionResult ?? "尚无开机连接记录。";
@@ -217,6 +220,8 @@ public sealed class ExperimentalControlsViewModel : INotifyPropertyChanged, IDis
             Changed(previous.RecoveryPending != displayed.RecoveryPending, nameof(HasRecoveryPending));
             Changed(previous.Message != displayed.Message, nameof(DynamicMessage));
             Changed(previous.Progress != displayed.Progress, nameof(DynamicProgress));
+            Changed(previous.Progress != displayed.Progress, nameof(DynamicObserved));
+            Changed(previous.Observing != displayed.Observing, nameof(IsDynamicObserving));
             Changed(previous.CanManageWater != displayed.CanManageWater, nameof(CanManageBootWater));
             Changed(previous.WaterMessage != displayed.WaterMessage, nameof(BootWaterMessage));
             Changed(previous.WaterResult != displayed.WaterResult, nameof(BootWaterLastResult));
@@ -229,9 +234,9 @@ public sealed class ExperimentalControlsViewModel : INotifyPropertyChanged, IDis
     }
 
     private DisplayState CaptureDisplayState() => new(IsDynamicEnabled, CanToggleDynamic,
-        HasRecoveryPending, DynamicMessage, DynamicProgress, CanManageBootWater, BootWaterMessage, BootWaterLastResult);
+        HasRecoveryPending, DynamicMessage, DynamicProgress, IsDynamicObserving, CanManageBootWater, BootWaterMessage, BootWaterLastResult);
 
     private readonly record struct DisplayState(bool DynamicEnabled, bool CanToggle, bool RecoveryPending,
-        string Message, string Progress, bool CanManageWater, string WaterMessage, string WaterResult);
+        string Message, string Progress, bool Observing, bool CanManageWater, string WaterMessage, string WaterResult);
     public void Dispose() { stopping = true; watchdog?.Dispose(); Charge.Dispose(); }
 }
