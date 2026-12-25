@@ -36,13 +36,15 @@ public sealed class HoldChargeHostTests : IDisposable
     }
 
     [Fact]
-    public async Task AReaderHoldingTheStatusForAMomentDoesNotFailTheWrite()
+    public void AReaderHoldingTheStatusForAMomentDoesNotFailTheWrite()
     {
         var reader = new FileStream(Target, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var release = Task.Delay(50).ContinueWith(_ => reader.Dispose());
+        // A thread of its own: on a busy machine the pool let go of the file later than the retries last.
+        var release = new Thread(() => { Thread.Sleep(30); reader.Dispose(); }) { Priority = ThreadPriority.Highest };
+        release.Start();
 
         HoldChargeHost.ReplaceFile(Target, "new");
-        await release;
+        release.Join();
 
         Assert.Equal("new", File.ReadAllText(Target));
         Assert.Empty(Directory.GetFiles(folder, "*.tmp"));

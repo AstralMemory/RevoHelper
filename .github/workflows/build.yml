@@ -37,6 +37,10 @@ jobs:
       fail-fast: false
       matrix:
         suite: [Core, Hardware.Windows, App]
+    env:
+      # At least 32 pool threads (the value is hexadecimal). With one for each of the machine's 4 processors, tests that
+      # wait on one another hold up the timers of the others.
+      DOTNET_ThreadPool_ForceMinWorkerThreads: "20"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
