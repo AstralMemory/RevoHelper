@@ -53,6 +53,10 @@ public sealed partial class MainWindowViewModel
         if (page == ActiveDrawer) NotifyPageHeader();
     }
 
+    /// <summary>What the open page last reported. The part that assigns cores reports for itself.</summary>
+    private PageStatus? OpenPageStatus => ActiveDrawer == HomeDrawer.Performance && ProcessCores.IsOpen
+        ? ProcessCores.Status : pageStatus.GetValueOrDefault(ActiveDrawer);
+
     private void NotifyPageHeader()
     {
         OnPropertyChanged(nameof(DrawerSubtitle));
@@ -68,7 +72,7 @@ public sealed partial class MainWindowViewModel
     }
 
     /// <summary>What needs the user on the open page; empty when nothing does.</summary>
-    public string DrawerNotice => pageStatus.GetValueOrDefault(ActiveDrawer) is { Kind: PageStatusKind.Attention } status
+    public string DrawerNotice => OpenPageStatus is { Kind: PageStatusKind.Attention } status
         ? UiTextCatalog.Translate(status.Text, SelectedUiLanguageCode) : "";
 
     public bool HasDrawerNotice => DrawerNotice.Length > 0;
@@ -84,6 +88,8 @@ public sealed partial class MainWindowViewModel
 
     public string DrawerSubtitle => ActiveDrawer switch
     {
+        HomeDrawer.Performance when ProcessCores.IsOpen => ProcessCores.Status.Kind is PageStatusKind.Done
+            ? ProcessCores.Status.Text : Localized("让程序只在选中的核心上运行"),
         // Both follow the mode, so they always name it.
         HomeDrawer.Performance => pageStatus[ActiveDrawer].Kind is PageStatusKind.Done
             ? Localized(CustomPerformanceStatusText) : Facts(CurrentFanProfileLabel, PerformanceApplyHintText),

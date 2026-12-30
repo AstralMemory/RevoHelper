@@ -83,6 +83,20 @@ public static class DiagnosticReportFormatter
         Line($"官方控制台：{app.OfficialConsoleStateText}");
         Line($"GCU 控制通道：{Or(app.OemConnection, "未知")}");
 
+        if (app.FrameCapture is { } fps)
+        {
+            var sample = fps.Capture;
+            static string Clock(DateTimeOffset? instant) =>
+                instant?.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture) ?? "无";
+            Section("帧率采集");
+            Line($"PresentMon · {Clock(fps.TakenAt)} · {(fps.Automatic ? "自动跟随" : "手动指定")} · " +
+                 $"FPS 显示{(fps.ShowsFps ? "已勾选" : "未勾选")} · {fps.Status}");
+            Line($"本轮解析 {sample.ParsedFrames} 帧（最后 {Clock(sample.LastFrameUtc)}） · " +
+                 $"目标 {sample.TargetFrames} 帧（最后 {Clock(sample.LastTargetFrameUtc)}）");
+            Line($"自动重试 {sample.RetryCount} 次 · 上次退出码 {sample.LastExitCode?.ToString(CultureInfo.InvariantCulture) ?? "无"} · " +
+                 $"异常：{fps.Failure}");
+        }
+
         Section("功能检测");
         if (!app.CapabilitiesDetected) Line("尚未完成检测。");
         foreach (var feature in app.Features) Line($"{feature.Name}：{feature.State} · {feature.Reason}");

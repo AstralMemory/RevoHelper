@@ -35,21 +35,11 @@ public static class AppTheme
             ["ChartBorderBrush"] = new("#D5DDE8", "#43516A"),
             ["ChartGridBrush"] = new("#E2E8F0", "#344157"),
             ["ChartAxisBrush"] = new("#708095", "#B0BDD1"),
-            // Selected choices, filled slider tracks and the main button of a page.
-            ["AccentBrush"] = new("#1F78E6", "#4F9DFF"),
-            ["AccentHoverBrush"] = new("#1A69CC", "#6BAEFF"),
-            ["AccentSoftBrush"] = new("#E8F2FF", "#203A5A"),
-            ["AccentTextBrush"] = new("#1763BF", "#A9D1FF"),
             // On top of a solid accent or mode color.
             ["OnAccentBrush"] = new("#FFFFFF", "#10151D"),
-            // Switches and focus rings: cyan, moved toward the blue above. The old #00A7D8 reached only 2.8:1
-            // against white; a control's state needs 3:1.
-            ["SettingsAccentBrush"] = new("#0893D9", "#1B9DE0"),
             ["SegmentTrackBrush"] = new("#E8EDF5", "#11161F"),
             ["SegmentSelectedBrush"] = new("#FFFFFF", "#364359"),
             ["SliderThumbBrush"] = new("#FFFFFF", "#F4F8FF"),
-            ["FieldHoverBrush"] = new("#F2F8FE", "#2B3649"),
-            ["FieldHoverBorderBrush"] = new("#69AEE6", "#5B82B5"),
             ["TipBrush"] = new("#FFFFFF", "#2A3344"),
             // The four modes: card, outline (also the solid color of a chosen sub-mode), and the caption, a grey the
             // user wanted lighter than other notes in V1.0.8 Snapshot 9.
@@ -91,11 +81,13 @@ public static class AppTheme
             ["AmberIconBrush"] = new("#D97706", "#F5C184"),
             ["VioletTileBrush"] = new("#F0EEFF", "#262854"),
             ["VioletIconBrush"] = new("#6659E8", "#948BEF"),
-            ["CyanTileBrush"] = new("#E3F6FB", "#224254"),
             ["BrandBrush"] = new("#00A9D6", "#5CCDEE"),
             ["BrandBorderBrush"] = new("#BCECF3", "#2F6373"),
             // Good news, such as a new version or something running as it should.
             ["GreenBrush"] = new("#168B4E", "#3CC98A"),
+            ["HomeBatteryBrush"] = new("#2BAE70", "#3CC98A"),
+            ["ChargeLevelBrush"] = new("#87E2AF", "#3CC98A"),
+            ["ChargeLevelTextBrush"] = new("#0A5131", "#10151D"),
             ["GoodSurfaceBrush"] = new("#E5F6EC", "#224941"),
             ["GoodHoverBrush"] = new("#CFEEDC", "#2C5C51"),
             ["GoodTextBrush"] = new("#0B7A45", "#85F4BF"),
@@ -109,14 +101,65 @@ public static class AppTheme
             ["DangerTextBrush"] = new("#C92F38", "#FF8A90")
         });
 
-    /// <summary>For text bindings that need a color by name, such as the current mode's.</summary>
-    public static string ColorOf(string key, string? themeCode) =>
-        Normalize(themeCode) == Dark ? Colors[key].DarkColor : Colors[key].LightColor;
+    // Only these brushes change on a mode switch. Keep device readings, status colors and
+    // the four cards independent of the selection. Solid buttons need stronger ink than a ring.
+    private sealed record ProfileColors(ThemeColor Office, ThemeColor Balanced, ThemeColor Turbo, ThemeColor Custom)
+    {
+        public ThemeColor For(string? profileId) => profileId switch
+        {
+            "office" => Office,
+            "turbo" => Turbo,
+            "custom" => Custom,
+            _ => Balanced
+        };
+    }
+
+    private static readonly Dictionary<string, ProfileColors> Accents = new()
+    {
+        ["SettingsAccentBrush"] = new(
+            Colors["OfficeLineBrush"], Colors["BalancedLineBrush"], Colors["TurboLineBrush"], Colors["CustomLineBrush"]),
+        ["AccentBrush"] = new(
+            new("#0E854F", "#46C98B"), new("#196ED4", "#62A8FF"),
+            new("#9036D1", "#B78BFF"), new("#A96300", "#F0B04A")),
+        ["AccentHoverBrush"] = new(
+            new("#086D40", "#6CDDA6"), new("#125DB6", "#83BBFF"),
+            new("#7823B9", "#CAA8FF"), new("#8A4D00", "#FFC770")),
+        ["AccentSoftBrush"] = new(
+            new("#E5F7EE", "#204334"), new("#E8F2FF", "#203A5A"),
+            new("#F4EAFF", "#3F2C59"), new("#FFF3E1", "#47351F")),
+        ["AccentTextBrush"] = new(
+            new("#09663B", "#9DF1C5"), new("#145BB0", "#B3D7FF"),
+            new("#7526B4", "#E3C5FF"), new("#8C4E00", "#FFD797")),
+        ["FieldHoverBrush"] = new(
+            new("#F1FBF6", "#253E36"), new("#F2F8FE", "#2B3649"),
+            new("#FAF6FF", "#362C4B"), new("#FFFAF1", "#3F3526")),
+        ["FieldHoverBorderBrush"] = new(
+            new("#62BB8F", "#4E9777"), new("#69AEE6", "#5B82B5"),
+            new("#B388E5", "#9372BC"), new("#DFA850", "#AA8044"))
+    };
+
+    public static string ColorOf(string key, string? themeCode, string? profileId = null)
+    {
+        var color = Accents.TryGetValue(key, out var accent) ? accent.For(profileId) : Colors[key];
+        return Normalize(themeCode) == Dark ? color.DarkColor : color.LightColor;
+    }
 
     public static string Normalize(string? themeCode) =>
         string.Equals(themeCode, Dark, StringComparison.OrdinalIgnoreCase) ? Dark : Light;
 
-    public static void Apply(ResourceDictionary resources, string? themeCode)
+    public static void ApplyAccent(ResourceDictionary resources, string? themeCode, string? profileId)
+    {
+        foreach (var key in Accents.Keys)
+            resources[key] = CreateBrush(ColorOf(key, themeCode, profileId));
+
+        // Keep the mint fill local to enabled device tiles. Their glyphs need dark ink on the lighter tile.
+        var mint = profileId == "office" && Normalize(themeCode) == Light;
+        resources["DeviceOnSurfaceBrush"] = mint ? CreateBrush("#EEFCF4") : resources["AccentSoftBrush"];
+        resources["DeviceOnTileBrush"] = mint ? CreateBrush("#BFF2D4") : resources["AccentBrush"];
+        resources["DeviceOnGlyphBrush"] = resources[mint ? "AccentTextBrush" : "OnAccentBrush"];
+    }
+
+    public static void Apply(ResourceDictionary resources, string? themeCode, string? profileId = null)
     {
         ArgumentNullException.ThrowIfNull(resources);
         var isDark = Normalize(themeCode) == Dark;
@@ -124,6 +167,8 @@ public static class AppTheme
         {
             resources[pair.Key] = CreateBrush(isDark ? pair.Value.DarkColor : pair.Value.LightColor);
         }
+
+        ApplyAccent(resources, themeCode, profileId);
 
         // Native WPF inputs and their popups should inherit legible neutral colors too.
         resources[SystemColors.WindowBrushKey] = resources["SurfaceBrush"];

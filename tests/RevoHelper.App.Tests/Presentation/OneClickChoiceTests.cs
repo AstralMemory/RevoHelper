@@ -329,6 +329,7 @@ public sealed class OneClickChoiceTests
         private LiquidCoolingFanMode strength = LiquidCoolingFanMode.Balanced;
         private bool bluetooth;
         public bool Refuse { get; set; }
+        public KeyboardLightingState? KeyboardLighting { get; set; }
         public List<LiquidCoolingFanMode> Strengths { get; } = [];
         public List<(SystemToggleControl Control, bool Enabled)> Toggles { get; } = [];
 
@@ -356,7 +357,11 @@ public sealed class OneClickChoiceTests
                 case nameof(IQuickControlsController.ReadShortcutsAsync):
                     return ValueTask.FromResult<ShortcutState?>(new(true, true, true));
                 case nameof(IQuickControlsController.ReadKeyboardLightingAsync):
-                    return ValueTask.FromResult<KeyboardLightingState?>(null);
+                    return ValueTask.FromResult(KeyboardLighting);
+                case nameof(IQuickControlsController.ReadPowerSettingsAsync):
+                    return ValueTask.FromResult<PowerSettingsState?>(new(false, false, null, true, false, 30, 80));
+                case nameof(IQuickControlsController.ReadBatteryProtectionAsync):
+                    return ValueTask.FromResult<BatteryProtectionState?>(new(BatteryProtectionMode.Performance, 98));
                 default:
                     throw new InvalidOperationException($"Unexpected {method.Name}.");
             }
@@ -365,7 +370,7 @@ public sealed class OneClickChoiceTests
         private ControlResult Answer() => Refuse ? ControlResult.Rejected("写入后未得到目标状态回读") : new ControlResult(true, "已回读确认");
     }
 
-    private sealed class Charge : IExperimentalChargeController
+    internal sealed class Charge : IExperimentalChargeController
     {
         public List<int> Enabled { get; } = [];
         public ExperimentalChargeStatus Status { get; private set; } = new();

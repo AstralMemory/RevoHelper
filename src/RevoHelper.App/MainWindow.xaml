@@ -326,7 +326,7 @@
                                 <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                                 <Setter TargetName="Segment" Property="Background" Value="{DynamicResource SegmentSelectedBrush}" />
                             </Trigger>
@@ -378,9 +378,10 @@
                                 <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource FieldHoverBorderBrush}" />
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                <Setter TargetName="Tile" Property="Background" Value="{DynamicResource DeviceOnSurfaceBrush}" />
                                 <Setter TargetName="Tile" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
-                                <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="IconTile" Property="Background" Value="{DynamicResource DeviceOnTileBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource DeviceOnGlyphBrush}" />
                                 <Setter TargetName="StateText" Property="Text" Value="{presentation:UiText '已开启'}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -1161,7 +1162,7 @@
                                 <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
                             </Trigger>
                             <Trigger Property="IsSelected" Value="True">
-                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
                                 <Setter Property="FontWeight" Value="SemiBold" />
                                 <Setter TargetName="Segment" Property="Background" Value="{DynamicResource SegmentSelectedBrush}" />
                             </Trigger>
@@ -1246,6 +1247,100 @@
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Spot" Property="Background" Value="{DynamicResource AccentBrush}" />
                                 <Setter TargetName="Corners" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- A program's own icon, or its first letter on a tile while it has none. -->
+        <DataTemplate x:Key="ProgramIconTemplate">
+            <Grid Width="20" Height="20">
+                <Border CornerRadius="6" Background="{DynamicResource AccentSoftBrush}" x:Name="LetterTile">
+                    <TextBlock Text="{Binding Initial}" Foreground="{DynamicResource AccentTextBrush}" FontSize="{StaticResource TypeBody}" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
+                <Image Source="{Binding Icon}" RenderOptions.BitmapScalingMode="HighQuality" />
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding HasIcon}" Value="True"><Setter TargetName="LetterTile" Property="Visibility" Value="Collapsed" /></DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <!-- One program. The first of each section carries the section's title above its row. -->
+        <Style x:Key="ProgramItemStyle" TargetType="ListBoxItem">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="presentation:KeyboardFocusCue.IsEnabled" Value="True" />
+            <Setter Property="AutomationProperties.Name" Value="{Binding DisplayName}" />
+            <Setter Property="AutomationProperties.HelpText" Value="{Binding Note}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <StackPanel>
+                            <TextBlock Text="{Binding SectionTitle}" Style="{StaticResource PageNoteStyle}" Margin="8,8,8,4" IsHitTestVisible="False"
+                                       Visibility="{Binding StartsSection, Converter={StaticResource ModeVisibilityConverter}}" />
+                            <Border x:Name="Row" Height="40" CornerRadius="8" Padding="7,0" BorderThickness="1" Background="Transparent" BorderBrush="Transparent" Cursor="Hand">
+                                <ContentPresenter VerticalAlignment="Center" />
+                            </Border>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource ControlSurfaceBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Row" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                            </Trigger>
+                            <Trigger Property="presentation:KeyboardFocusCue.IsShown" Value="True">
+                                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource SettingsAccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <!-- One logical processor. The ones chosen for a program are filled, and the others step back. -->
+        <Style x:Key="CoreCellStyle" TargetType="ToggleButton">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="presentation:KeyboardFocusCue.IsEnabled" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid>
+                            <Border x:Name="Cell" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource LineBrush}" BorderThickness="1" CornerRadius="8" Padding="5,5,5,4">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                    </Grid.RowDefinitions>
+                                    <Border x:Name="NumberTile" MinWidth="18" Height="14" CornerRadius="4" HorizontalAlignment="Left" Background="{DynamicResource ControlSelectedBrush}">
+                                        <TextBlock x:Name="NumberText" Text="{Binding Number}" Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TypeMini}" FontWeight="SemiBold"
+                                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock Text="{Binding LoadText}" Foreground="{DynamicResource MutedBrush}" FontSize="{StaticResource TypeMini}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                    <controls:LoadGraph x:Name="Graph" Grid.Row="1" Margin="0,4,0,0" Trace="{Binding Trace}" Tick="{Binding Tick}" Stroke="{DynamicResource AccentBrush}" />
+                                </Grid>
+                            </Border>
+                            <Border x:Name="FocusRing" CornerRadius="8" BorderThickness="2" BorderBrush="{DynamicResource SettingsAccentBrush}" Visibility="Collapsed" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="presentation:KeyboardFocusCue.IsShown" Value="True">
+                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="True">
+                                <Setter Property="Cursor" Value="Hand" />
+                            </Trigger>
+                            <DataTrigger Binding="{Binding IsLeftOut}" Value="True">
+                                <Setter TargetName="Graph" Property="Opacity" Value="0.4" />
+                                <Setter TargetName="NumberText" Property="Foreground" Value="{DynamicResource MutedBrush}" />
+                            </DataTrigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Cell" Property="BorderBrush" Value="{DynamicResource FieldHoverBorderBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Cell" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                <Setter TargetName="Cell" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="NumberTile" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter TargetName="NumberText" Property="Foreground" Value="{DynamicResource OnAccentBrush}" />
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -1478,6 +1573,7 @@
                             <Trigger Property="IsChecked" Value="True">
                                 <Setter TargetName="Track" Property="Background" Value="{DynamicResource SettingsAccentBrush}" />
                                 <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right" />
+                                <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource OnAccentBrush}" />
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
                                 <Setter Property="Opacity" Value="0.45" />
@@ -1652,7 +1748,7 @@
                     </Button>
                 </Grid>
 
-                <Grid Grid.Row="1" Margin="0,7,0,10">
+                <Grid x:Name="HomeModes" Grid.Row="1" Margin="0,7,0,10" Visibility="{Binding ProcessCores.IsHomeShown, Converter={StaticResource ModeVisibilityConverter}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="328" />
                         <ColumnDefinition Width="*" />
@@ -1831,7 +1927,7 @@
                             <Grid x:Name="BatteryLevelBar" Grid.Row="2" Grid.Column="1" Height="4" Margin="8,0" VerticalAlignment="Center"
                                   Visibility="{Binding HasHomeBatteryFraction, Converter={StaticResource ModeVisibilityConverter}}">
                                 <Border Background="{DynamicResource LineBrush}" CornerRadius="2" />
-                                <Border Background="{DynamicResource GreenBrush}" CornerRadius="2" RenderTransformOrigin="0,0.5">
+                                <Border Background="{DynamicResource HomeBatteryBrush}" CornerRadius="2" RenderTransformOrigin="0,0.5">
                                     <Border.RenderTransform><ScaleTransform ScaleX="{Binding HomeBatteryFraction}" /></Border.RenderTransform>
                                 </Border>
                             </Grid>
@@ -1847,7 +1943,8 @@
                 </Grid>
 
                 <!-- 4 px wider than its content on each side: at 150 % the last tile ends a pixel further and lost its edge. -->
-                <ScrollViewer Grid.Row="2" Margin="-4,2,-4,0" FocusVisualStyle="{x:Null}" presentation:TextClarity.Enabled="True"
+                <ScrollViewer x:Name="HomeDevices" Grid.Row="2" Margin="-4,2,-4,0" FocusVisualStyle="{x:Null}" presentation:TextClarity.Enabled="True"
+                              Visibility="{Binding ProcessCores.IsHomeShown, Converter={StaticResource ModeVisibilityConverter}}"
                               VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                               HorizontalContentAlignment="Stretch">
                     <StackPanel Margin="4,0" HorizontalAlignment="Stretch">
@@ -2122,7 +2219,7 @@
                     </StackPanel>
                 </ScrollViewer>
 
-                <Grid Grid.Row="3">
+                <Grid x:Name="HomeEntries" Grid.Row="3" Visibility="{Binding ProcessCores.IsHomeShown, Converter={StaticResource ModeVisibilityConverter}}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="36" />
                         <RowDefinition Height="*" />
@@ -2210,6 +2307,87 @@
                                    Foreground="{DynamicResource QuietTextBrush}" FontSize="{StaticResource TypeMini}" Margin="12,0,2,0" VerticalAlignment="Center" />
                     </Grid>
                 </Grid>
+
+                <!-- The processors, one cell each, while the page that assigns them is open beside it. They take the place of
+                     the home page below its header: the drawer is too narrow for them, and the window keeps its size. -->
+                <Grid x:Name="CorePane" Grid.Row="1" Grid.RowSpan="3" Margin="0,8,0,0" DataContext="{Binding ProcessCores}"
+                      presentation:TextClarity.Enabled="True"
+                      Visibility="{Binding IsOpen, Converter={StaticResource ModeVisibilityConverter}}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="28" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="8" />
+                        <RowDefinition Height="84" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Orientation="Horizontal" Margin="2,0,0,4">
+                        <TextBlock Text="{presentation:UiText '核心占用'}" Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TypeTitle}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <TextBlock x:Name="CoreCountText" Text="{Binding CoreCountText}" Style="{StaticResource PageNoteStyle}" Margin="8,2,0,0" VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal" Margin="0,0,2,4" HorizontalAlignment="Right" Visibility="{Binding IsSupported, Converter={StaticResource ModeVisibilityConverter}}">
+                        <TextBlock Text="{presentation:UiText '总占用'}" Style="{StaticResource PageNoteStyle}" VerticalAlignment="Center" />
+                        <TextBlock x:Name="CoreTotalLoadText" Text="{Binding TotalLoadText}" Style="{StaticResource PageValueStyle}" MinWidth="36" TextAlignment="Right" />
+                    </StackPanel>
+                    <ItemsControl x:Name="CoreCells" Grid.Row="1" ItemsSource="{Binding Cores}" Focusable="False"
+                                  KeyboardNavigation.TabNavigation="Once" KeyboardNavigation.DirectionalNavigation="Contained"
+                                  PreviewMouseLeftButtonDown="CoreCells_PreviewMouseLeftButtonDown" PreviewMouseMove="CoreCells_PreviewMouseMove"
+                                  PreviewMouseLeftButtonUp="CoreCells_PreviewMouseLeftButtonUp" LostMouseCapture="CoreCells_LostMouseCapture">
+                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><controls:CoreGridPanel /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <ToggleButton Style="{StaticResource CoreCellStyle}" IsChecked="{Binding IsChosen, Mode=TwoWay}" IsEnabled="{Binding IsChoosing}"
+                                              AutomationProperties.Name="{Binding Name}" AutomationProperties.ItemStatus="{Binding LoadText}" />
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                    <TextBlock x:Name="CoresUnsupportedText" Grid.Row="1" Style="{StaticResource PageNoteStyle}" MaxWidth="360" TextAlignment="Center" VerticalAlignment="Center"
+                               Text="{presentation:UiText '这台电脑的逻辑处理器超过 64 个，Windows 把它们分成了几组，暂不支持指定核心。'}"
+                               Visibility="{Binding IsUnsupported, Converter={StaticResource ModeVisibilityConverter}}" />
+                    <Border x:Name="CoreChoicePanel" Grid.Row="3" Style="{StaticResource PageBoxStyle}" Padding="12,8" Visibility="{Binding IsSupported, Converter={StaticResource ModeVisibilityConverter}}">
+                        <Grid>
+                            <TextBlock x:Name="CoreChoiceHint" Style="{StaticResource PageNoteStyle}" HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                                       Text="{presentation:UiText '在左边选一个程序，再点格子决定它能用哪些核心。按住拖动可以连续选。'}"
+                                       Visibility="{Binding IsWaitingForProgram, Converter={StaticResource ModeVisibilityConverter}}" />
+                            <Grid x:Name="CoreChoice" Visibility="{Binding HasSelection, Converter={StaticResource ModeVisibilityConverter}}">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="28" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ContentControl Content="{Binding Selected}" Focusable="False" VerticalAlignment="Center">
+                                    <ContentControl.ContentTemplate>
+                                        <DataTemplate>
+                                            <DockPanel>
+                                                <ContentControl DockPanel.Dock="Left" Content="{Binding}" ContentTemplate="{StaticResource ProgramIconTemplate}" Focusable="False" Margin="0,0,8,0" />
+                                                <TextBlock Text="{Binding DisplayName}" Style="{StaticResource PageTitleStyle}" TextTrimming="CharacterEllipsis" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </ContentControl.ContentTemplate>
+                                </ContentControl>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="ChooseAllCoresButton" Content="{presentation:UiText '全选'}" Style="{StaticResource PageButtonStyle}" Height="24" Padding="10,0" Click="ChooseAllCores_Click" />
+                                    <Button x:Name="ChooseNoCoresButton" Content="{presentation:UiText '清空'}" Style="{StaticResource PageButtonStyle}" Height="24" Padding="10,0" Margin="4,0,0,0" Click="ChooseNoCores_Click" />
+                                    <Button x:Name="InvertCoresButton" Content="{presentation:UiText '反选'}" Style="{StaticResource PageButtonStyle}" Height="24" Padding="10,0" Margin="4,0,0,0" Click="InvertCores_Click" />
+                                    <Button x:Name="DeselectProgramButton" Style="{StaticResource PageButtonStyle}" Width="24" Height="24" Padding="0" Margin="4,0,0,0" Click="DeselectProgram_Click"
+                                            ToolTip="{presentation:UiText '取消选择这个程序'}" AutomationProperties.Name="{presentation:UiText '取消选择这个程序'}">
+                                        <Path Data="M0.5,0.5 L8.5,8.5 M8.5,0.5 L0.5,8.5" Width="9" Height="9" Stroke="{DynamicResource TextBrush}" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" />
+                                    </Button>
+                                </StackPanel>
+                                <TextBlock x:Name="CoreChoiceText" Grid.Row="1" Text="{Binding ChoiceText}" ToolTip="{Binding ChoiceText}" Style="{StaticResource PageNoteStyle}"
+                                           Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TypeBody}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center" Margin="0,4,12,0" />
+                                <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                                    <Button x:Name="RemoveCoreAssignmentButton" Content="{presentation:UiText '取消分配'}" Style="{StaticResource PageButtonStyle}" Click="RemoveCoreAssignment_Click"
+                                            Visibility="{Binding CanRemove, Converter={StaticResource ModeVisibilityConverter}}" />
+                                    <Button x:Name="ApplyCoreAssignmentButton" Content="{presentation:UiText '应用'}" Style="{StaticResource PagePrimaryButtonStyle}" MinWidth="80" Margin="8,0,0,0"
+                                            IsEnabled="{Binding CanAssign}" Click="ApplyCoreAssignment_Click" />
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
+                </Grid>
             </Grid>
 
             <Border x:Name="DrawerPanel" Grid.Column="0" MinWidth="360" Visibility="Collapsed"
@@ -2260,7 +2438,7 @@
                         <Viewbox x:Name="SettingsDrawerHeaderIcon" Width="34" Height="34" Visibility="Collapsed"
                                  HorizontalAlignment="Left" VerticalAlignment="Center">
                             <Grid Width="26" Height="26">
-                                <Border CornerRadius="8" Background="{DynamicResource CyanTileBrush}" />
+                                <Border CornerRadius="8" Background="{DynamicResource AccentSoftBrush}" />
                                 <TextBlock Text="⚙" Foreground="{DynamicResource SettingsAccentBrush}" FontSize="16"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
@@ -2598,50 +2776,156 @@
                             <TextBlock x:Name="MonitorStatusText" Text="{presentation:UiText Value={Binding StatusText}}" Style="{StaticResource PageNoteStyle}" Margin="2,8,2,0" />
                             <Border x:Name="MonitorManualProgramsSection" Style="{StaticResource PageBoxStyle}" Margin="0,8,0,0"
                                     Visibility="{Binding IsManual, Converter={StaticResource ModeVisibilityConverter}}">
-                                <StackPanel>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="8" /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                        <Button x:Name="AddMonitorProgramButton" Content="{presentation:UiText '添加程序…'}" Style="{StaticResource PageButtonStyle}" Click="AddMonitorProgram_Click" />
-                                        <Button x:Name="RemoveMonitorProgramButton" Grid.Column="2" Content="{presentation:UiText '移除记录'}" IsEnabled="{Binding HasSelectedProgram}"
-                                                Style="{StaticResource PageButtonStyle}" Click="RemoveMonitorProgram_Click" />
-                                    </Grid>
-                                    <ListBox x:Name="MonitorProgramsList" ItemsSource="{Binding Programs}"
-                                             SelectedItem="{Binding SelectedProgram, Mode=TwoWay}" MaxHeight="208" Margin="0,8,0,0" Padding="0"
-                                             Background="Transparent" BorderThickness="0"
-                                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                             ItemContainerStyle="{StaticResource MonitorProgramItemStyle}"
-                                             Visibility="{Binding HasPrograms, Converter={StaticResource ModeVisibilityConverter}}">
-                                        <ListBox.ItemTemplate>
-                                            <DataTemplate>
-                                                <StackPanel ToolTip="{Binding ExecutablePath}">
-                                                    <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TypeBody}" FontWeight="{StaticResource RowTitleWeight}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{presentation:UiText Value={Binding AddedAtText, StringFormat=添加：{0}}}" Style="{StaticResource PageNoteStyle}" Margin="0,2,0,0" />
-                                                    <TextBlock Text="{presentation:UiText Value={Binding LastSelectedAtText, StringFormat=上次选择：{0}}}" Style="{StaticResource PageNoteStyle}" Margin="0,2,0,0" />
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ListBox.ItemTemplate>
-                                    </ListBox>
-                                    <TextBlock x:Name="MonitorProgramsEmptyText" Text="{presentation:UiText '还没有程序。点击“添加程序”选择它的 EXE。'}" Margin="2,8,2,0">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock" BasedOn="{StaticResource PageNoteStyle}">
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding HasPrograms}" Value="True"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                    <TextBlock Text="{presentation:UiText '仅记录主动添加的程序及操作时间，保存在本机。移除只删这里的记录，不会删除程序文件。'}" Style="{StaticResource PageNoteStyle}" Margin="2,8,2,0" />
-                                </StackPanel>
+                                <Grid IsVisibleChanged="MonitorPickerHost_IsVisibleChanged" PreviewKeyDown="MonitorPickerHost_KeyDown">
+                                    <StackPanel x:Name="SavedMonitorPrograms">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="1.15*" /><ColumnDefinition Width="6" /><ColumnDefinition /><ColumnDefinition Width="6" /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                            <Button x:Name="ChooseMonitorWindowButton" Content="{presentation:UiText '选择窗口…'}" Style="{StaticResource PagePrimaryButtonStyle}" Click="ChooseMonitorWindow_Click" />
+                                            <Button x:Name="AddMonitorProgramButton" Grid.Column="2" Content="{presentation:UiText '选择文件…'}" Padding="3,0"
+                                                    Style="{StaticResource PageButtonStyle}" Click="AddMonitorProgram_Click" />
+                                            <Button x:Name="RemoveMonitorProgramButton" Grid.Column="4" Content="{presentation:UiText '移除记录'}" Padding="3,0" IsEnabled="{Binding HasSelectedProgram}"
+                                                    Style="{StaticResource PageButtonStyle}" Click="RemoveMonitorProgram_Click" />
+                                        </Grid>
+                                        <ListBox x:Name="MonitorProgramsList" ItemsSource="{Binding Programs}"
+                                                 SelectedItem="{Binding SelectedProgram, Mode=TwoWay}" MaxHeight="208" Margin="0,8,0,0" Padding="0"
+                                                 Background="Transparent" BorderThickness="0"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                 ItemContainerStyle="{StaticResource MonitorProgramItemStyle}"
+                                                 Visibility="{Binding HasPrograms, Converter={StaticResource ModeVisibilityConverter}}">
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel ToolTip="{Binding ExecutablePath}">
+                                                        <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TypeBody}" FontWeight="{StaticResource RowTitleWeight}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{presentation:UiText Value={Binding AddedAtText, StringFormat=添加：{0}}}" Style="{StaticResource PageNoteStyle}" Margin="0,2,0,0" />
+                                                        <TextBlock Text="{presentation:UiText Value={Binding LastSelectedAtText, StringFormat=上次选择：{0}}}" Style="{StaticResource PageNoteStyle}" Margin="0,2,0,0" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                        <TextBlock x:Name="MonitorProgramsEmptyText" Text="{presentation:UiText '游戏已启动时，直接选游戏窗口，避免选到启动器。'}" Margin="2,8,2,0">
+                                            <TextBlock.Style>
+                                                <Style TargetType="TextBlock" BasedOn="{StaticResource PageNoteStyle}">
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HasPrograms}" Value="True"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </TextBlock.Style>
+                                        </TextBlock>
+                                        <TextBlock Text="{presentation:UiText '仅记录主动添加的程序及操作时间，保存在本机。移除只删这里的记录，不会删除程序文件。'}" Style="{StaticResource PageNoteStyle}" Margin="2,8,2,0" />
+                                    </StackPanel>
+                                    <StackPanel x:Name="MonitorWindowPicker" Visibility="Collapsed">
+                                        <Grid>
+                                            <TextBlock Text="{presentation:UiText '正在运行的窗口'}" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"
+                                                       FontSize="{StaticResource TypeBody}" FontWeight="{StaticResource RowTitleWeight}" />
+                                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                                <Button x:Name="RefreshMonitorWindowsButton" Content="{presentation:UiText '刷新列表'}" Style="{StaticResource PageButtonStyle}"
+                                                        Padding="9,0" Height="26" Click="ChooseMonitorWindow_Click" />
+                                                <Button Content="{presentation:UiText '返回'}" Style="{StaticResource PageButtonStyle}" Margin="6,0,0,0"
+                                                        Padding="9,0" Height="26" Click="CloseMonitorPicker_Click" />
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock x:Name="MonitorWindowPickerNote" Style="{StaticResource PageNoteStyle}" Margin="1,6,0,4" />
+                                        <ScrollViewer x:Name="MonitorWindowScroll" MaxHeight="206" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                                            <ItemsControl x:Name="MonitorWindowChoices">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Button Height="46" HorizontalContentAlignment="Stretch" Style="{StaticResource PageButtonStyle}" Padding="9,2"
+                                                                Margin="0,2,3,2" Click="UseMonitorWindow_Click" ToolTip="{Binding DisplayName}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+                                                                <StackPanel VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis" FontSize="{StaticResource TypeBody}"
+                                                                               FontWeight="{StaticResource RowTitleWeight}" />
+                                                                    <TextBlock Text="{Binding ProcessName}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedBrush}"
+                                                                               FontSize="{StaticResource TypeCaption}" Margin="0,1,0,0" />
+                                                                </StackPanel>
+                                                                <TextBlock Grid.Column="1" Text="{Binding ProcessId, StringFormat=PID {0}}" VerticalAlignment="Center"
+                                                                           Foreground="{DynamicResource AccentTextBrush}" Margin="8,0,0,0" />
+                                                            </Grid>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                </Grid>
                             </Border>
                         </StackPanel>
                     </ScrollViewer>
+                    <!-- The third part of the performance page, below its tabs. It fills the drawer, so only the list scrolls. -->
+                    <Grid x:Name="ProcessCoresPart" presentation:TextClarity.Enabled="True" Grid.Row="2" Margin="0,48,0,0" Panel.ZIndex="1"
+                          DataContext="{Binding ProcessCores}" Visibility="{Binding IsOpen, Converter={StaticResource ModeVisibilityConverter}}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <ContentControl Style="{StaticResource PageRowsStyle}" IsEnabled="{Binding IsSupported}">
+                            <controls:SettingRow Title="{presentation:UiText '启用核心分配'}"
+                                                 Help="{presentation:UiText '每个程序只在你给它选的核心上运行。同名的进程都算，新开的几秒内也会跟上。它启动的其它程序会沿用同样的核心，要分开就单独给那个程序分配。关闭开关、取消分配或退出 RevoHelper 时，会恢复原来的核心；如果还有程序受限，把它和启动它的程序重新打开就好。Windows 自带的程序不会列出，也不会改动。'}">
+                                <CheckBox x:Name="ProcessCoresToggle" IsChecked="{Binding IsEnabled, Mode=TwoWay}" Style="{StaticResource SettingsToggleStyle}" />
+                            </controls:SettingRow>
+                        </ContentControl>
+                        <Grid Grid.Row="1" Height="32" Margin="0,8" IsEnabled="{Binding IsSupported}">
+                            <TextBox x:Name="ProgramSearchBox" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource ModernTextBoxStyle}"
+                                     FontSize="{StaticResource TypeBody}" Padding="14,0,4,0" AutomationProperties.Name="{presentation:UiText '搜索程序'}" />
+                            <Path Data="M6.2,1 A5.2,5.2 0 1 1 6.19,1 Z M10,10 L13,13" Width="14" Height="14" HorizontalAlignment="Left" Margin="9,0,0,0" VerticalAlignment="Center"
+                                  Stroke="{DynamicResource MutedBrush}" StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False" />
+                            <TextBlock Text="{presentation:UiText '搜索程序'}" Style="{StaticResource PageNoteStyle}" Margin="30,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                       Visibility="{Binding IsSearchEmpty, Converter={StaticResource ModeVisibilityConverter}}" />
+                        </Grid>
+                        <Border Grid.Row="2" Style="{StaticResource PageBoxStyle}" Padding="4" Visibility="{Binding IsSupported, Converter={StaticResource ModeVisibilityConverter}}">
+                            <Grid>
+                                <ListBox x:Name="ProgramList" ItemsSource="{Binding Programs}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                                         Background="Transparent" BorderThickness="0" Padding="0" ItemContainerStyle="{StaticResource ProgramItemStyle}"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" VirtualizingPanel.ScrollUnit="Pixel"
+                                         AutomationProperties.Name="{presentation:UiText '程序'}">
+                                    <ListBox.Resources>
+                                        <Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}">
+                                            <Setter Property="Background" Value="Transparent" />
+                                        </Style>
+                                    </ListBox.Resources>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid ToolTip="{Binding Path}">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProgramIconTemplate}" Focusable="False" Margin="0,0,8,0" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource TextBrush}" FontSize="{StaticResource TypeBody}"
+                                                               FontWeight="{StaticResource RowTitleWeight}" TextTrimming="CharacterEllipsis" />
+                                                    <DockPanel Margin="0,1,0,0">
+                                                        <Ellipse x:Name="StateDot" Width="6" Height="6" Margin="0,1,5,0" VerticalAlignment="Center" Fill="{DynamicResource MutedBrush}"
+                                                                 Visibility="{Binding HasState, Converter={StaticResource ModeVisibilityConverter}}" />
+                                                        <TextBlock Text="{Binding Note}" Style="{StaticResource PageNoteStyle}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                                                    </DockPanel>
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="2" Text="{Binding LoadText}" Style="{StaticResource PageNoteStyle}" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding State}" Value="Placed"><Setter TargetName="StateDot" Property="Fill" Value="{DynamicResource GreenBrush}" /></DataTrigger>
+                                                <DataTrigger Binding="{Binding State}" Value="Problem"><Setter TargetName="StateDot" Property="Fill" Value="{DynamicResource AmberIconBrush}" /></DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                                <TextBlock x:Name="NoProgramsText" Text="{Binding NoProgramsText}" Style="{StaticResource PageNoteStyle}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                           Visibility="{Binding HasNoPrograms, Converter={StaticResource ModeVisibilityConverter}}" />
+                            </Grid>
+                        </Border>
+                    </Grid>
                     <ScrollViewer x:Name="PerformanceDrawerContent" presentation:TextClarity.Enabled="True" Grid.Row="2" Visibility="Collapsed"
                                   Style="{StaticResource PageScrollStyle}">
                         <StackPanel Margin="4,0,4,4">
                             <Border Style="{StaticResource SegmentTrackStyle}" Margin="0,0,0,12">
-                                <UniformGrid Columns="2">
+                                <UniformGrid Columns="3">
                                     <RadioButton x:Name="PerformanceCpuTab" Content="CPU" GroupName="PerformancePart" IsChecked="True" Style="{StaticResource SegmentRadioStyle}" />
                                     <RadioButton x:Name="PerformanceGpuTab" Content="{presentation:UiText '显卡'}" GroupName="PerformancePart" Style="{StaticResource SegmentRadioStyle}" />
+                                    <RadioButton x:Name="PerformanceCoresTab" Content="{presentation:UiText '指定核心进程分配'}" GroupName="PerformancePart" Style="{StaticResource SegmentRadioStyle}"
+                                                 Checked="PerformanceCoresTab_Changed" Unchecked="PerformanceCoresTab_Changed" />
                                 </UniformGrid>
                             </Border>
 
@@ -3518,7 +3802,7 @@
                                     <StackPanel Margin="0,0,0,12">
                                         <controls:BatteryBar x:Name="BatteryLevel" Height="20" Margin="0,0,0,10" Level="{Binding HomeBatteryFraction}" IsKnown="{Binding HasHomeBatteryFraction}"
                                                              Limit="{Binding Experiments.Charge.SelectedLimitPercent}" ShowsLimit="{Binding Experiments.Charge.IsEnabled}"
-                                                             Fill="{DynamicResource GreenBrush}" Track="{DynamicResource DisabledTrackBrush}" Mark="{DynamicResource TextBrush}" InkOnFill="{DynamicResource OnAccentBrush}" InkOnTrack="{DynamicResource TextBrush}" />
+                                                             Fill="{DynamicResource ChargeLevelBrush}" Track="{DynamicResource DisabledTrackBrush}" Mark="{DynamicResource TextBrush}" InkOnFill="{DynamicResource ChargeLevelTextBrush}" InkOnTrack="{DynamicResource TextBrush}" />
                                         <controls:EvenRow Margin="0,2" IsEnabled="{Binding Experiments.Charge.CanChooseLimit}">
                                             <RadioButton x:Name="ChargeLimitSixty" Margin="0" Tag="0" Content="60%" GroupName="ChargeLimit" IsChecked="{Binding Experiments.Charge.IsSixtySelected, Mode=OneWay}"
                                                          Style="{StaticResource ChoiceChipStyle}" Click="ExperimentalChargeLimit_Click" />

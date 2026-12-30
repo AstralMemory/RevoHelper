@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using RevoHelper.Hardware.Windows;
 
 namespace RevoHelper.App.Settings;
 
@@ -162,6 +163,6 @@ public sealed class PerformanceMonitorSettingsStore(string path)
         if (!string.IsNullOrWhiteSpace(directory)) Directory.CreateDirectory(directory);
         var temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(settings.Normalize(), new JsonSerializerOptions { WriteIndented = true }));
-        File.Move(temporary, path, overwrite: true);
+        SettingsFile.Replace(temporary, path);
     }
 }

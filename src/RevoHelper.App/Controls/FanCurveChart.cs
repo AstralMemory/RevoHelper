@@ -13,6 +13,7 @@ public sealed class FanCurveChart : FrameworkElement
     private const double PlotPadding = 28;
     private const int DutyDivisions = 5;
     private IReadOnlyList<FanCurvePointViewModel> points = [];
+    private FanCurveChartMath.TemperatureAxis axis = new([], false);
     private INotifyCollectionChanged? observedCollection;
     private FanCurvePointViewModel? draggedPoint;
 
@@ -114,18 +115,12 @@ public sealed class FanCurveChart : FrameworkElement
             return;
         }
 
-        var temperatureTicks = TemperatureTicks();
-        if (temperatureTicks.Count == 0)
+        if (axis.Ticks.Count == 0)
         {
             return;
         }
 
-        DrawGrid(drawingContext, temperatureTicks);
-        if (points.Count == 0)
-        {
-            return;
-        }
-
+        DrawGrid(drawingContext);
         var projected = ProjectPoints();
         var accent = AccentBrush ?? Brushes.MediumPurple;
         var fill = accent.Clone();
@@ -162,8 +157,8 @@ public sealed class FanCurveChart : FrameworkElement
         var curvePen = new Pen(accent, 2);
         drawingContext.DrawGeometry(null, curvePen, curve);
 
-        DrawCurrentTemperature(drawingContext, temperatureTicks);
-        DrawDutyLabels(drawingContext, projected, accent);
+        var headerBottom = DrawCurrentTemperature(drawingContext);
+        DrawDutyLabels(drawingContext, projected, accent, headerBottom);
         for (var index = 0; index < projected.Count; index++)
         {
             var fillBrush = ReferenceEquals(points[index], draggedPoint) ? accent : SurfaceBrush;
@@ -247,6 +242,7 @@ public sealed class FanCurveChart : FrameworkElement
         }
 
         points = source?.ToArray() ?? [];
+        axis = FanCurveChartMath.CreateAxis(points.Select(point => (double)point.UpTemperatureC));
         observedCollection = source as INotifyCollectionChanged;
         if (observedCollection is not null)
         {
@@ -271,45 +267,36 @@ public sealed class FanCurveChart : FrameworkElement
         }
     }
 
-    private IReadOnlyList<double> TemperatureTicks() =>
-        FanCurveChartMath.TemperatureTicks(points.Select(point => (double)point.UpTemperatureC));
+    private Point Project(double temperature, int duty) =>
+        FanCurveChartMath.Project(temperature, duty, axis, ActualWidth, ActualHeight, PlotPadding);
 
-    private IReadOnlyList<Point> ProjectPoints()
-    {
-        var temperatureTicks = TemperatureTicks();
-        if (temperatureTicks.Count == 0)
-        {
-            return [];
-        }
+    private IReadOnlyList<Point> ProjectPoints() =>
+        points.Select(point => Project(point.UpTemperatureC, point.DutyPercent)).ToArray();
 
-        var minimumTemperature = temperatureTicks[0];
-        var maximumTemperature = temperatureTicks[^1];
-        return points.Select(point => FanCurveChartMath.Project(
-                point.UpTemperatureC,
-                point.DutyPercent,
-                minimumTemperature,
-                maximumTemperature,
-                ActualWidth,
-                ActualHeight,
-                PlotPadding))
-            .ToArray();
-    }
-
-    private void DrawGrid(DrawingContext drawingContext, IReadOnlyList<double> temperatureTicks)
+    private void DrawGrid(DrawingContext drawingContext)
     {
         var gridPen = new Pen(GridBrush, 0.8);
         var left = PlotPadding;
         var right = ActualWidth - PlotPadding;
         var top = PlotPadding;
         var bottom = ActualHeight - PlotPadding;
-        for (var index = 0; index < temperatureTicks.Count; index++)
+        foreach (var tick in axis.Ticks)
         {
-            var x = left + ((right - left) * index / (temperatureTicks.Count - 1d));
+            var x = Project(tick, 0).X;
             drawingContext.DrawLine(gridPen, new(x, top), new(x, bottom));
-            var temperatureText = FormatAxisText(temperatureTicks[index], "℃");
+            var temperatureText = FormatAxisText(tick, "℃");
             drawingContext.DrawText(
                 temperatureText,
                 new Point(Math.Clamp(x - (temperatureText.Width / 2), 0, Math.Max(0, ActualWidth - temperatureText.Width)), bottom + 3));
+        }
+
+        // Mark a change of scale between the first two temperature labels.
+        if (axis.HasBreak)
+        {
+            var x = (left + Project(axis.Ticks[1], 0).X) / 2;
+            var pen = new Pen(AxisTextBrush, 1);
+            drawingContext.DrawLine(pen, new(x - 3, bottom + 12), new(x, bottom + 5));
+            drawingContext.DrawLine(pen, new(x, bottom + 12), new(x + 3, bottom + 5));
         }
 
         for (var index = 0; index <= DutyDivisions; index++)
@@ -322,20 +309,20 @@ public sealed class FanCurveChart : FrameworkElement
     }
 
     // Past either end of the axis the line stays on that edge; its label still gives the real number.
-    private void DrawCurrentTemperature(DrawingContext drawingContext, IReadOnlyList<double> temperatureTicks)
+    private double DrawCurrentTemperature(DrawingContext drawingContext)
     {
-        if (CurrentTemperature is not { } temperature) return;
-        var share = Math.Clamp((temperature - temperatureTicks[0]) / (temperatureTicks[^1] - temperatureTicks[0]), 0, 1);
-        var x = PlotPadding + share * (ActualWidth - PlotPadding * 2);
-        var pen = new Pen(AxisTextBrush, 1) { DashStyle = new DashStyle([3, 3], 0) };
+        if (CurrentTemperature is not { } temperature) return 0;
+        var x = Project(temperature, 0).X;
+        var pen = new Pen(AccentBrush, 1) { DashStyle = new DashStyle([3, 3], 0) };
         drawingContext.DrawLine(pen, new(x, PlotPadding - 6), new(x, ActualHeight - PlotPadding));
         var label = FormatLabel($"{UiLanguageService.T("现在")} {temperature:0}°C", AxisTextBrush);
-        drawingContext.DrawText(label, new(Math.Clamp(x - label.Width / 2, 4, ActualWidth - label.Width - 4), PlotPadding - 8 - label.Height));
+        drawingContext.DrawText(label, new(Math.Clamp(x - label.Width / 2, 4, Math.Max(4, ActualWidth - label.Width - 4)), 2));
+        return 2 + label.Height;
     }
 
     // The speed at each point, above and left of it where the curve leaves room. The dragged point's always shows;
     // another is left out where it would touch one already drawn, since the fields below list every value anyway.
-    private void DrawDutyLabels(DrawingContext drawingContext, IReadOnlyList<Point> projected, Brush accent)
+    private void DrawDutyLabels(DrawingContext drawingContext, IReadOnlyList<Point> projected, Brush accent, double headerBottom)
     {
         var drawn = new List<Rect>();
         var order = Enumerable.Range(0, projected.Count)
@@ -346,8 +333,8 @@ public sealed class FanCurveChart : FrameworkElement
             var dragged = ReferenceEquals(points[index], draggedPoint);
             var label = FormatLabel($"{points[index].DutyPercent}%", dragged ? accent : AxisTextBrush);
             var place = new Rect(
-                Math.Max(PlotPadding + 1, projected[index].X - label.Width - 4),
-                Math.Max(PlotPadding - label.Height, projected[index].Y - label.Height - 4),
+                Math.Max(PlotPadding + 1, projected[index].X - label.Width - 6),
+                Math.Max(headerBottom + 1, projected[index].Y - label.Height - 4),
                 label.Width, label.Height);
             var room = Rect.Inflate(place, 3, 1);
             if (drawn.Any(room.IntersectsWith)) continue;

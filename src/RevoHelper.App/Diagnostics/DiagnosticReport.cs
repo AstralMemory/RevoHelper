@@ -1,4 +1,5 @@
 using RevoHelper.Core.Dashboard;
+using RevoHelper.Core.Monitoring;
 
 namespace RevoHelper.App.Diagnostics;
 
@@ -44,6 +45,40 @@ public sealed record DiagnosticSystemFacts(
 /// <summary>A detected feature or CPU control route and why it is or is not available.</summary>
 public sealed record DiagnosticFeature(string Name, string State, string Reason);
 
+/// <summary>Only counters and the source mode, never an executable name, path, PID or window title.</summary>
+public sealed record FrameCaptureReport(bool Automatic, bool ShowsFps, DateTimeOffset TakenAt, FrameCaptureDiagnostics Capture)
+{
+    public string Status => Capture.Status switch
+    {
+        FrameRateStatus.Stopped => "已关闭",
+        FrameRateStatus.Starting when Capture.FailureKind == "exit" => "等待自动重试",
+        FrameRateStatus.Starting => "启动中",
+        FrameRateStatus.NoTarget => "没有测量目标",
+        FrameRateStatus.TargetExited or FrameRateStatus.WaitingForFrames when !Automatic && !HasSelection => "未选择程序",
+        FrameRateStatus.TargetExited => "指定程序未运行",
+        FrameRateStatus.WaitingForFrames when Capture.ParsedFrames == 0 => "本轮尚未解析到任何帧",
+        FrameRateStatus.WaitingForFrames when Capture.TargetFrames == 0 => "本轮有帧，尚未收到当前目标的帧",
+        FrameRateStatus.WaitingForFrames => "目标有过帧，最近样本不足",
+        FrameRateStatus.Available => "帧率可用",
+        FrameRateStatus.Unavailable => "采集不可用",
+        _ => "未知"
+    };
+
+    public bool HasSelection { get; init; } = true;
+
+    // Whitelist even the error category. Never print stderr from a child process.
+    public string Failure => Capture.FailureKind switch
+    {
+        "missing" => "未找到采集组件",
+        "denied" => "访问被拒绝",
+        "start" => "启动失败",
+        "read" => "通信异常",
+        "exit" => "意外退出",
+        null => "无",
+        _ => "未知"
+    };
+}
+
 /// <summary>What the window already knows when the report is made.</summary>
 public sealed record DiagnosticAppState(
     string Version,
@@ -61,6 +96,8 @@ public sealed record DiagnosticAppState(
     int CpuCores,
     int CpuThreads)
 {
+    public FrameCaptureReport? FrameCapture { get; init; }
+
     public string OfficialConsoleStateText => OfficialConsoleRunning switch
     {
         true => "运行中", false => "未运行", null => "状态未知"

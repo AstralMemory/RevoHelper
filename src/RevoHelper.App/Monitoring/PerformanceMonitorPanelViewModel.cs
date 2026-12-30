@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using RevoHelper.App.Diagnostics;
 using RevoHelper.App.Settings;
 using RevoHelper.App.Presentation;
 using RevoHelper.Core.Monitoring;
@@ -20,6 +21,9 @@ public sealed class PerformanceMonitorPanelViewModel : INotifyPropertyChanged
     public event Action<MonitorProgramEntry?>? ProgramSelectionChanged;
     public event Action<string>? ProgramAddRequested;
     public event Action<string>? ProgramRemoveRequested;
+    public event Func<IReadOnlyList<ProcessTarget>>? WindowTargetsRequested;
+    public event Func<ProcessTarget, bool>? WindowAddRequested;
+    internal Func<FrameCaptureDiagnostics?>? CaptureDiagnostics { get; set; }
     /// <summary>Something failed, or, with an empty text, the last change worked again.</summary>
     public event Action<string>? ProblemReported;
 
@@ -111,6 +115,12 @@ public sealed class PerformanceMonitorPanelViewModel : INotifyPropertyChanged
     private bool Shows(MonitorItem item) => preferences.Shows(item);
     private void SetShows(MonitorItem item, bool value) { if (value != Shows(item)) Change(preferences.WithItem(item, value)); }
     public void AddProgram(string executablePath) => ProgramAddRequested?.Invoke(executablePath);
+
+    // The picker asks once per opening or explicit refresh. Window titles never become saved program names.
+    public Task<IReadOnlyList<ProcessTarget>> ReadWindowsAsync() =>
+        WindowTargetsRequested is { } read ? Task.Run(read) : Task.FromResult<IReadOnlyList<ProcessTarget>>([]);
+
+    public bool AddWindow(ProcessTarget target) => WindowAddRequested?.Invoke(target) == true;
     public void RemoveSelectedProgram() { if (selectedProgram is { } program) ProgramRemoveRequested?.Invoke(program.Id); }
     public void ReportProblem(string message) => ProblemReported?.Invoke(message);
 
@@ -142,9 +152,20 @@ public sealed class PerformanceMonitorPanelViewModel : INotifyPropertyChanged
         Notify(nameof(SelectedProgram)); Notify(nameof(HasPrograms)); Notify(nameof(HasSelectedProgram));
     }
 
+    public FrameCaptureReport? ReadCaptureReport(DateTimeOffset now) =>
+        CaptureDiagnostics?.Invoke() is { } capture
+            ? new(IsAutomatic, ShowsFps, now, capture) { HasSelection = HasSelectedProgram }
+            : null;
+
     public void ApplyFrameRateStatus(FrameRateSnapshot frame)
     {
         if (frame.Status == FrameRateStatus.Stopped) { StatusText = NotMeasuring; return; }
+        if (frame.Status is FrameRateStatus.Starting or FrameRateStatus.Unavailable)
+        {
+            StatusText = frame.Detail ?? (frame.Status == FrameRateStatus.Starting
+                ? "正在启动帧率采集…" : "帧率暂不可用，硬件读数不受影响。");
+            return;
+        }
         if (IsManual && selectedProgram is null) { StatusText = "请先添加并选择一个程序；没有目标时 FPS 显示为“—”。"; return; }
         if (IsManual && frame.Status == FrameRateStatus.TargetExited)
         {
@@ -156,9 +177,7 @@ public sealed class PerformanceMonitorPanelViewModel : INotifyPropertyChanged
             ? $"正在测量：{process.ProcessName}{(IsAutomatic ? "（最近使用的程序）" : "")}\n" : "";
         StatusText = target + (frame.Status switch
         {
-            FrameRateStatus.Starting => "正在启动帧率采集…",
             FrameRateStatus.Available => "显示程序提交的帧率；插帧后的帧数可能不同。",
-            FrameRateStatus.Unavailable => frame.Detail ?? "帧率暂不可用，硬件读数不受影响。",
             FrameRateStatus.TargetExited => "目标程序已退出，等待读取新的前台程序。",
             _ when IsManual => "没有收到它的画面，FPS 显示“—”。",
             _ when target.Length > 0 => "没有收到它的画面，FPS 显示“—”；打开游戏后会自动改测游戏。",

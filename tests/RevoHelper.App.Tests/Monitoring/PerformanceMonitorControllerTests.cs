@@ -148,6 +148,65 @@ public sealed class PerformanceMonitorControllerTests
         Assert.Equal(0, context.Source.StartCalls);
     });
 
+    [Fact]
+    public void PickingAWindowPinsThatInstanceAndPersistsOnlyItsImage() => RunOnSta(() =>
+    {
+        var older = new ProcessTarget(8201, DateTimeOffset.UtcNow.AddDays(-1), "ra3_demo.game", "private window title");
+        var newer = older with { ProcessId = 8202, StartedAtUtc = DateTimeOffset.UtcNow, DisplayName = "other private title" };
+        var windows = new WindowList([older, newer]);
+        using var context = new Context(newer, windows: windows);
+        context.Panel.IsManual = true;
+        Assert.Equal(0, windows.Reads);
+        Assert.Equal(2, context.Panel.ReadWindowsAsync().GetAwaiter().GetResult().Count);
+        Assert.Empty(context.Records.Load());
+        context.Resolver.WindowPath = @"D:\Games\ra3_demo.game";
+        Assert.True(context.Panel.AddWindow(older));
+        Assert.Equal(older.ProcessId, context.Source.LastPinned!.ProcessId);
+        Assert.Equal(older.StartedAtUtc, context.Source.LastPinned.StartedAtUtc);
+        Assert.Equal("ra3_demo.game", context.Source.LastPinned.DisplayName);
+        Assert.Equal("ra3_demo.game", Assert.Single(context.Records.Load()).DisplayName);
+        Assert.DoesNotContain("private", File.ReadAllText(Path.Combine(context.DirectoryPath, "monitor-programs.json")));
+        Assert.Equal(0, context.Resolver.Calls);
+        Assert.Equal(0, context.Source.StartCalls);
+        context.Panel.OnlyInFullScreen = true;
+        context.Panel.IsEnabled = true;
+        Assert.Equal(older.ProcessId, context.Source.LastPinned.ProcessId);
+        Assert.Equal(1, windows.Reads);
+        context.Panel.IsEnabled = false;
+        context.Panel.IsAutomatic = true;
+        Assert.Null(context.Source.LastPinned);
+    });
+
+    [Fact]
+    public void ExitedWindowDoesNotReplaceAnExistingSelectionOrExposeItsTitle() => RunOnSta(() =>
+    {
+        using var context = new Context(new(731, DateTimeOffset.UtcNow, "kept", "kept.exe"));
+        context.Panel.AddProgram(@"C:\Games\kept.exe");
+        var warning = "";
+        context.Panel.ProblemReported += s => warning = s;
+        Assert.False(context.Panel.AddWindow(new(2300, DateTimeOffset.UnixEpoch, "gone", "private title")));
+        Assert.Contains("刷新列表", warning);
+        Assert.DoesNotContain("private", warning);
+        Assert.Equal(731, context.Source.LastPinned!.ProcessId);
+        Assert.Equal("kept.exe", Assert.Single(context.Records.Load()).DisplayName);
+    });
+
+    [Fact]
+    public void CaptureReportDoesNotStartMonitoringOrGetTheWindowList() => RunOnSta(() =>
+    {
+        using var context = new Context(null);
+        context.Panel.IsManual = true;
+        context.Source.Capture = new(FrameRateStatus.Starting, 1, 42, 23, 0, "exit");
+        var report = context.Panel.ReadCaptureReport(DateTimeOffset.UtcNow);
+        Assert.NotNull(report);
+        Assert.False(report.Automatic);
+        Assert.Equal("等待自动重试", report.Status);
+        Assert.Equal(42, report.Capture.LastExitCode);
+        Assert.Equal(0, context.Source.StartCalls);
+        context.CloseController();
+        Assert.Null(context.Panel.ReadCaptureReport(DateTimeOffset.UtcNow));
+    });
+
     private static void RunOnSta(Action assertion)
     {
         Exception? failure = null;
@@ -221,12 +280,12 @@ public sealed class PerformanceMonitorControllerTests
         public int MemoryReads { get; private set; }
         public int FullScreenChecks { get; private set; }
 
-        public Context(ProcessTarget? result, string? directoryPath = null)
+        public Context(ProcessTarget? result, string? directoryPath = null, IProcessTargetProvider? windows = null)
         {
             DirectoryPath = directoryPath ?? Path.Combine(Path.GetTempPath(), "RevoHelper.MonitorController.Tests." + Guid.NewGuid().ToString("N"));
             Resolver = new(result);
             Records = new(Path.Combine(DirectoryPath, "monitor-programs.json"));
-            controller = new(Path.Combine(DirectoryPath, "monitor.json"), Panel, Source, Resolver, new NoWindowEnumerationTargets(),
+            controller = new(Path.Combine(DirectoryPath, "monitor.json"), Panel, Source, Resolver, windows ?? new NoWindowEnumerationTargets(),
                 () => { MemoryReads++; return null; },
                 _ => { FullScreenChecks++; return FullScreenChecks % 2 == 0 ? null : false; });
         }
@@ -248,6 +307,8 @@ public sealed class PerformanceMonitorControllerTests
 
     private sealed class FakeSource : IFrameRateSource
     {
+        public FrameCaptureDiagnostics? Capture { get; set; }
+        public FrameCaptureDiagnostics? GetDiagnostics() => Capture;
         public ProcessTarget? LastPinned { get; private set; }
         public int StartCalls { get; private set; }
         public int StopCalls { get; private set; }
@@ -262,9 +323,19 @@ public sealed class PerformanceMonitorControllerTests
     private sealed class FakeResolver(ProcessTarget? result) : IManualFrameTargetResolver
     {
         public ProcessTarget? Result { get; } = result;
+        public string? WindowPath { get; set; }
+        public string? GetWindowExecutablePath(ProcessTarget target) => WindowPath;
         public int Calls => RequestedPaths.Count;
         public List<string> RequestedPaths { get; } = [];
         public ProcessTarget? FindRunning(string executablePath) { RequestedPaths.Add(executablePath); return Result; }
+    }
+
+    private sealed class WindowList(ProcessTarget[] items) : IProcessTargetProvider
+    {
+        public int Reads { get; private set; }
+        public IReadOnlyList<ProcessTarget> GetWindowTargets() { Reads++; return items; }
+        public ProcessTarget? GetForegroundTarget() => null;
+        public bool IsAlive(ProcessTarget target) => items.Any(x => x.ProcessId == target.ProcessId && x.StartedAtUtc == target.StartedAtUtc);
     }
 
     private sealed class NoWindowEnumerationTargets : IProcessTargetProvider

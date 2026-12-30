@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using RevoHelper.Hardware.Windows;
 
 namespace RevoHelper.App.Settings;
 
@@ -50,7 +51,7 @@ public sealed class JsonApplicationSettingsStore(string path) : IApplicationSett
                 try { File.Copy(path, BackupPath, overwrite: true); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
             }
-            File.Move(temporaryPath, path, overwrite: true);
+            SettingsFile.Replace(temporaryPath, path);
         }
     }
 

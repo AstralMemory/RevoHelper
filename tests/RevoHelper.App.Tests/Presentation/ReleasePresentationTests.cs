@@ -133,7 +133,7 @@ public sealed class ReleasePresentationTests
         Assert.Equal("{Binding ReleaseBadgeText}", (string?)Named(window, "ReleaseStatusText").Attribute("Text"));
         Assert.Equal("{Binding AppVersionText}", (string?)Named(window, "SettingsVersionFooter").Attribute("Text"));
         var source = File.ReadAllText(Locate("src", "RevoHelper.App", "Presentation", "MainWindowViewModel.cs"));
-        Assert.Contains("public string ReleaseVersionText => \"V1.1.1\";", source, StringComparison.Ordinal);
+        Assert.Contains("public string ReleaseVersionText => \"V1.1.2\";", source, StringComparison.Ordinal);
         Assert.Contains("public string ReleaseBadgeText => ReleaseVersionText.Replace(", source, StringComparison.Ordinal);
         Assert.Contains("public string AppVersionText => $\"RevoHelper {ReleaseVersionText} · {UiCopy.OpenSourceAndFree}\";", source, StringComparison.Ordinal);
         foreach (var old in new[] { "BETA · V1", "Beta v1 ·", "Beta v0.0.1", "界面预览 v23" })
@@ -187,11 +187,11 @@ public sealed class ReleasePresentationTests
     public void ReleaseMetadata_UsesV111()
     {
         var project = XDocument.Load(Locate("src", "RevoHelper.App", "RevoHelper.App.csproj"));
-        Assert.Equal("1.1.1", project.Descendants("Version").Single().Value);
-        Assert.Equal("1.1.1.0", project.Descendants("AssemblyVersion").Single().Value);
-        // Above every V1.1.1 snapshot (S8 was 1.1.1.8), so the startup task moves to the release.
-        Assert.Equal("1.1.1.10", project.Descendants("FileVersion").Single().Value);
-        Assert.Equal("1.1.1+20261225", project.Descendants("InformationalVersion").Single().Value);
+        Assert.Equal("1.1.2", project.Descendants("Version").Single().Value);
+        Assert.Equal("1.1.2.0", project.Descendants("AssemblyVersion").Single().Value);
+        // Above Snapshot 3 (1.1.2.3), so the startup task moves to the stable release.
+        Assert.Equal("1.1.2.4", project.Descendants("FileVersion").Single().Value);
+        Assert.Equal("1.1.2+20261230", project.Descendants("InformationalVersion").Single().Value);
         Assert.Empty(project.Descendants("Content"));
     }
 
@@ -211,8 +211,8 @@ public sealed class ReleasePresentationTests
     public void SharedBuildMetadata_UsesTheSameReleaseForCurrentAssemblies()
     {
         var defaults = XDocument.Load(Locate("Directory.Build.props"));
-        Assert.Equal("1.1.1", defaults.Descendants("Version").Single().Value);
-        Assert.Equal("1.1.1+20261225", defaults.Descendants("InformationalVersion").Single().Value);
+        Assert.Equal("1.1.2", defaults.Descendants("Version").Single().Value);
+        Assert.Equal("1.1.2+20261230", defaults.Descendants("InformationalVersion").Single().Value);
         Assert.Equal("Astral Memory", defaults.Descendants("Authors").Single().Value);
     }
 

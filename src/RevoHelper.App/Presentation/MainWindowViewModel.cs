@@ -8,6 +8,7 @@ using RevoHelper.App.Controls;
 using RevoHelper.App.Diagnostics;
 using RevoHelper.App.Monitoring;
 using RevoHelper.App.Lifecycle;
+using RevoHelper.App.ProcessCores;
 using RevoHelper.App.Settings;
 using RevoHelper.App.SystemControl;
 using RevoHelper.App.Updates;
@@ -275,6 +276,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         Experiments = experiments ?? new();
         Monitor.ProblemReported += text => ShowStatus(HomeDrawer.PerformanceMonitor, text,
             text.Length > 0 ? PageStatusKind.Attention : PageStatusKind.Ready);
+        ProcessCores.StatusChanged += () => { if (ActiveDrawer == HomeDrawer.Performance) NotifyPageHeader(); };
         Dashboard = dashboard;
         deviceSampleTimes.Clear();
         Devices = new ObservableCollection<DeviceStatus>(dashboard.Devices);
@@ -599,7 +601,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
         ? "拖动圆点或直接改数值，松手后自动应用。温度越高，转速应越高；虚线是现在的温度。"
         : "官方预设的曲线通常不能调整，这里仅供参考；切换到自定义模式后可以修改。";
 
-    public double FanCurveSurfaceOpacity => IsCustomProfileSelected ? 1d : 0.55d;
+    public double FanCurveSurfaceOpacity => IsCustomProfileSelected ? 1d : 0.76d;
 
     public bool IsFanIndependentOutputEnabled
     {
@@ -829,7 +831,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public bool IsPlatformSwitchPending => isApplyingPlatformMode &&
         Volatile.Read(ref platformCommandRevision) == Volatile.Read(ref platformRequestRevision);
 
-    public string ReleaseVersionText => "V1.1.1";
+    public string ReleaseVersionText => "V1.1.2";
 
     public string ReleaseBadgeText => ReleaseVersionText.Replace("Snapshot ", "S", StringComparison.Ordinal);
 
@@ -857,6 +859,7 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
             localizedUiCopy = LocalizedUiCopy.For(normalized);
             UiLanguageService.Current.SetLanguage(normalized);
             Monitor.RefreshLanguage();
+            ProcessCores.RefreshLanguage();
             OnPropertyChanged();
             OnPropertyChanged(nameof(UiCopy));
             OnPropertyChanged(nameof(Announcements));
@@ -1440,6 +1443,9 @@ public sealed partial class MainWindowViewModel : INotifyPropertyChanged
     public ExperimentalControlsViewModel Experiments { get; }
 
     public PerformanceMonitorPanelViewModel Monitor { get; } = new();
+
+    /// <summary>The part of the performance page that keeps programs on chosen cores.</summary>
+    public ProcessCorePanelViewModel ProcessCores { get; } = new();
 
     public void OpenPerformanceMonitor() => ActiveDrawer = HomeDrawer.PerformanceMonitor;
 

@@ -1276,9 +1276,9 @@ public sealed partial class MainWindowViewModelTests
     {
         var viewModel = new MainWindowViewModel(CreateDashboard());
 
-        Assert.Equal("V1.1.1", viewModel.ReleaseVersionText);
-        Assert.Equal("V1.1.1", viewModel.ReleaseBadgeText);
-        Assert.Equal("RevoHelper V1.1.1 · 免费使用", viewModel.AppVersionText);
+        Assert.Equal("V1.1.2", viewModel.ReleaseVersionText);
+        Assert.Equal("V1.1.2", viewModel.ReleaseBadgeText);
+        Assert.Equal("RevoHelper V1.1.2 · 免费使用", viewModel.AppVersionText);
     }
 
     [Fact]
@@ -1296,7 +1296,7 @@ public sealed partial class MainWindowViewModelTests
         Assert.Equal("Laptop performance profiles", viewModel.UiCopy.HomeTitle);
         Assert.Equal("Performance", viewModel.DrawerTitle);
         Assert.Equal("Tuning", viewModel.UiCopy.PerformanceEntryTitle);   // the home button is too narrow for "Performance"
-        Assert.Equal("RevoHelper V1.1.1 · Free to use", viewModel.AppVersionText);
+        Assert.Equal("RevoHelper V1.1.2 · Free to use", viewModel.AppVersionText);
     }
 
     [Fact]
@@ -1757,9 +1757,9 @@ public sealed partial class MainWindowViewModelTests
     {
         var viewModel = new MainWindowViewModel(CreateDashboard());
 
-        Assert.Equal(0.55d, viewModel.FanCurveSurfaceOpacity);
+        Assert.Equal(0.76d, viewModel.FanCurveSurfaceOpacity);
         viewModel.SelectProfile("office");
-        Assert.Equal(0.55d, viewModel.FanCurveSurfaceOpacity);
+        Assert.Equal(0.76d, viewModel.FanCurveSurfaceOpacity);
         viewModel.SelectProfile("custom");
         Assert.Equal(1d, viewModel.FanCurveSurfaceOpacity);
     }

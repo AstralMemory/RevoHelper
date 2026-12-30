@@ -57,10 +57,21 @@ public sealed class AppThemeTests
                 Differs("TextBrush", area, 7);
             foreach (var kind in new[] { "Accent", "Note", "Good", "Danger" })
                 Differs($"{kind}TextBrush", kind == "Accent" ? "AccentSoftBrush" : $"{kind}SurfaceBrush", 4.5);
-            // A switch that is on, a chosen option and a filled slider can be told from what is around them.
-            Differs("SettingsAccentBrush", "SurfaceBrush", 3);
-            Differs("AccentBrush", "SurfaceBrush", 3);
-            Differs("OnAccentBrush", "AccentBrush", 3);
+            Differs("ChargeLevelTextBrush", "ChargeLevelBrush", 4.5);
+            // The switch matches the mode mark. Fills that also carry text must be legible at small sizes.
+            foreach (var mode in new[] { "Office", "Balanced", "Turbo", "Custom" })
+            {
+                AppTheme.ApplyAccent(resources, theme, mode.ToLowerInvariant());
+                Assert.Equal(ReadColor(resources, $"{mode}LineBrush"), ReadColor(resources, "SettingsAccentBrush"));
+                Differs("SettingsAccentBrush", "SurfaceBrush", 3);
+                Differs("OnAccentBrush", "SettingsAccentBrush", 3);
+                Differs("AccentBrush", "AccentSoftBrush", 3);
+                Differs("OnAccentBrush", "AccentBrush", 4.5);
+                Differs("OnAccentBrush", "AccentHoverBrush", 4.5);
+                Differs("AccentTextBrush", "AccentSoftBrush", 4.5);
+                Differs("AccentTextBrush", "SegmentSelectedBrush", 4.5);
+                Differs("DeviceOnGlyphBrush", "DeviceOnTileBrush", 4.5);
+            }
             if (theme == AppTheme.Dark)
             {
                 Differs("MutedBrush", "RaisedBrush", 4.5);

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RevoHelper.Hardware.Windows;
 
 namespace RevoHelper.App.Settings;
 
@@ -41,7 +42,7 @@ public sealed class MonitorProgramStore
     public MonitorProgramEntry Add(string executablePath, DateTimeOffset now)
     {
         var normalizedPath = NormalizeExecutablePath(executablePath)
-            ?? throw new ArgumentException("请选择完整的 EXE 程序路径。", nameof(executablePath));
+            ?? throw new ArgumentException("请选择完整的 .exe、.game 或 .bin 程序路径。", nameof(executablePath));
         lock (sync)
         {
             var entries = LoadCore();
@@ -91,11 +92,14 @@ public sealed class MonitorProgramStore
         {
             if (!Path.IsPathFullyQualified(trimmed)) return null;
             var fullPath = Path.GetFullPath(trimmed);
-            // Reject alternate data streams and device paths; this list contains normal EXE files only.
-            if (fullPath.StartsWith(@"\\.\", StringComparison.Ordinal) || fullPath.AsSpan(2).Contains(':') ||
-                !string.Equals(Path.GetExtension(fullPath), ".exe", StringComparison.OrdinalIgnoreCase)) return null;
+            // Some games use a different suffix for their rendering process. Still reject device paths and streams.
+            if (fullPath.StartsWith(@"\\.\", StringComparison.Ordinal) || fullPath.AsSpan(2).Contains(':')) return null;
             var fileName = Path.GetFileName(fullPath);
-            return fileName.Length is > 4 and <= 255 ? fullPath : null;
+            var extension = Path.GetExtension(fileName);
+            if (!extension.Equals(".exe", StringComparison.OrdinalIgnoreCase) &&
+                !extension.Equals(".game", StringComparison.OrdinalIgnoreCase) &&
+                !extension.Equals(".bin", StringComparison.OrdinalIgnoreCase)) return null;
+            return fileName.Length > extension.Length && fileName.Length <= 255 ? fullPath : null;
         }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -154,7 +158,7 @@ public sealed class MonitorProgramStore
                 stream.Write(json);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            SettingsFile.Replace(temporary, path);
         }
         finally
         {

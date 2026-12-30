@@ -7,16 +7,14 @@ public static class FanCurveChartMath
     public static Point Project(
         double temperature,
         double duty,
-        double minimumTemperature,
-        double maximumTemperature,
+        TemperatureAxis axis,
         double width,
         double height,
         double padding)
     {
         var usableWidth = Math.Max(0, width - (padding * 2));
         var usableHeight = Math.Max(0, height - (padding * 2));
-        var temperatureRange = Math.Max(1, maximumTemperature - minimumTemperature);
-        var xRatio = Math.Clamp((temperature - minimumTemperature) / temperatureRange, 0, 1);
+        var xRatio = axis.Share(temperature);
         var yRatio = 1 - Math.Clamp(duty / 100d, 0, 1);
         return new(
             padding + (xRatio * usableWidth),
@@ -52,17 +50,39 @@ public static class FanCurveChartMath
             .index;
     }
 
-    /// <summary>
-    /// The temperature axis: 30 to 100 °C in steps of 10, reaching further only when a point lies beyond it. It stays
-    /// the same while points are dragged and while the current temperature moves.
-    /// </summary>
-    public static IReadOnlyList<double> TemperatureTicks(IEnumerable<double> temperatures)
+    private const double ShortSpan = 8;
+
+    // A lone low point gets a short interval up to the next real point. Keep that point
+    // on a labelled grid line, then return to round numbers without crowding its label.
+    public static TemperatureAxis CreateAxis(IEnumerable<double> temperatures)
     {
-        var values = temperatures.Where(double.IsFinite).ToArray();
-        if (values.Length == 0) return [];
-        var lower = Math.Min(30, Math.Floor(values.Min() / 10) * 10);
-        var upper = Math.Max(100, Math.Ceiling(values.Max() / 10) * 10);
-        var step = upper - lower > 80 ? 20 : 10;
-        return Enumerable.Range(0, (int)Math.Ceiling((upper - lower) / step) + 1).Select(index => lower + index * step).ToArray();
+        var values = temperatures.Where(double.IsFinite).Order().ToArray();
+        if (values.Length == 0) return new([], false);
+
+        var upper = Math.Max(90, Math.Ceiling(values[^1] / 10) * 10);
+        var start = Math.Min(40, Math.Floor(values[0] / 10) * 10);
+        var anchor = values.Length > 1 ? Math.Min(50, values[1]) : values[0];
+        var compress = anchor - values[0] >= 30;
+        if (compress) start = Math.Ceiling((anchor + ShortSpan) / 10) * 10;
+        var step = 10 * Math.Ceiling((upper - start) / (compress ? 60 : 80));
+        var ticks = Enumerable.Range(0, (int)Math.Ceiling((upper - start) / step) + 1)
+            .Select(index => start + index * step);
+        return compress ? new([values[0], anchor, .. ticks], true) : new(ticks.ToArray(), false);
+    }
+
+    public readonly record struct TemperatureAxis(IReadOnlyList<double> Ticks, bool HasBreak)
+    {
+        public double Share(double temperature)
+        {
+            if (Ticks.Count < 2 || temperature <= Ticks[0]) return 0;
+            if (temperature >= Ticks[^1]) return 1;
+            if (!HasBreak) return (temperature - Ticks[0]) / (Ticks[^1] - Ticks[0]);
+
+            // Only the first interval changes scale. All later degrees take exactly the same space.
+            var distance = temperature < Ticks[1]
+                ? ShortSpan * (temperature - Ticks[0]) / (Ticks[1] - Ticks[0])
+                : ShortSpan + temperature - Ticks[1];
+            return distance / (ShortSpan + Ticks[^1] - Ticks[1]);
+        }
     }
 }

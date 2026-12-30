@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using RevoHelper.Core.Control;
+using RevoHelper.Hardware.Windows;
 
 namespace RevoHelper.App.Settings;
 
@@ -66,7 +67,7 @@ public sealed class JsonLightingProfileStore(string path) : ILightingProfileStor
         try
         {
             File.WriteAllText(temporaryPath, JsonSerializer.Serialize(profile, Options));
-            File.Move(temporaryPath, targetPath, overwrite: true);
+            SettingsFile.Replace(temporaryPath, targetPath);
         }
         finally
         {

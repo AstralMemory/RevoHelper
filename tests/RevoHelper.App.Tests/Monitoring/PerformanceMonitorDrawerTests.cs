@@ -2,6 +2,8 @@ using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using RevoHelper.Core.Monitoring;
 using System.Windows.Threading;
 using System.Xml.Linq;
 using RevoHelper.App.Monitoring;
@@ -12,6 +14,7 @@ using RevoHelper.Core.Hardware;
 
 namespace RevoHelper.App.Tests.Monitoring;
 
+[Collection("Display language")]
 public sealed class PerformanceMonitorDrawerTests
 {
     [Fact]
@@ -118,7 +121,7 @@ public sealed class PerformanceMonitorDrawerTests
                 vm.Monitor.IsManual = true;
                 Flush(viewport);
                 Assert.Equal(Visibility.Visible, Assert.IsType<Border>(window.FindName("MonitorManualProgramsSection")).Visibility);
-                foreach (var name in new[] { "AddMonitorProgramButton", "RemoveMonitorProgramButton", "MonitorProgramsEmptyText", "MonitorStatusText" })
+                foreach (var name in new[] { "ChooseMonitorWindowButton", "AddMonitorProgramButton", "RemoveMonitorProgramButton", "MonitorProgramsEmptyText", "MonitorStatusText" })
                     AssertReachable(Assert.IsAssignableFrom<FrameworkElement>(window.FindName(name)), scroll, viewport);
                 Assert.False(Assert.IsType<Button>(window.FindName("RemoveMonitorProgramButton")).IsEnabled);
                 var footer = Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter"));
@@ -233,11 +236,78 @@ public sealed class PerformanceMonitorDrawerTests
         }));
     }
 
-    private static void WithMonitorPage(string theme, Action<MainWindow, Viewbox, MainWindowViewModel> check)
+    [Theory]
+    [InlineData("zh-CN", AppTheme.Light)]
+    [InlineData("en-US", AppTheme.Dark)]
+    public void PickingAWindowOnlyReadsOnRequestAndDropsTitlesAfterSelection(string language, string theme) => RunOnSta(() =>
+    {
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
+        try
+        {
+            WithMonitorPage(theme, (window, viewport, vm) =>
+            {
+                var reads = 0;
+                var first = new ProcessTarget(21180, DateTimeOffset.UnixEpoch, "ra3_demo.game", "Command & Conquer Red Alert 3");
+                vm.Monitor.WindowTargetsRequested += () =>
+                {
+                    Interlocked.Increment(ref reads);
+                    return [first, new(10556, DateTimeOffset.UnixEpoch, "RA3Demo", "Red Alert 3 Launcher"),
+                        new(5214, DateTimeOffset.UnixEpoch, "Sample", new string('X', 160)),
+                        new(9321, DateTimeOffset.UnixEpoch, "AnotherGame", "Another game")];
+                };
+                ProcessTarget? chosen = null;
+                vm.Monitor.WindowAddRequested += target => { chosen = target; return true; };
+                vm.Monitor.IsManual = true;
+                Flush(viewport);
+                var scroll = (ScrollViewer)window.FindName("PerformanceMonitorDrawerContent");
+                var list = (ItemsControl)window.FindName("MonitorWindowChoices");
+                var open = (Button)window.FindName("ChooseMonitorWindowButton");
+                scroll.ScrollToBottom();
+                Flush(viewport);
+                Assert.Equal(0, reads);
+                Assert.Equal(UiTextCatalog.Translate("选择窗口…", language), open.Content);
+                open.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                while (list.Items.Count == 0 && DateTime.UtcNow < deadline) Flush(viewport);
+                Flush(viewport);
+                Assert.Equal(1, reads);
+                Assert.Equal(4, list.Items.Count);
+                var picker = (StackPanel)window.FindName("MonitorWindowPicker");
+                Assert.Equal(Visibility.Visible, picker.Visibility);
+                AssertReachable(picker, scroll, viewport);
+                var item = (ContentPresenter)list.ItemContainerGenerator.ContainerFromIndex(0);
+                var button = Assert.IsType<Button>(VisualTreeHelper.GetChild(item, 0));
+                Assert.Same(first, button.DataContext);
+                Assert.True(button.ActualWidth > 170);
+                if (Environment.GetEnvironmentVariable("REVOHELPER_TEST_VISUAL_DIR") is { Length: > 0 } output)
+                {
+                    var bitmap = new RenderTargetBitmap(940, (int)WindowScaleGeometry.LogicalHeight, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(viewport);
+                    Directory.CreateDirectory(output);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(output, $"monitor-picker-{language}.png"));
+                    encoder.Save(stream);
+                }
+                button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Assert.Same(first, chosen);
+                Assert.Null(list.ItemsSource);
+                Assert.Equal(Visibility.Collapsed, picker.Visibility);
+            }, language);
+        }
+        finally
+        {
+            UiLanguageService.Current.SetLanguage("zh-CN");
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+    });
+
+    private static void WithMonitorPage(string theme, Action<MainWindow, Viewbox, MainWindowViewModel> check, string language = "zh-CN")
     {
         var vm = new MainWindowViewModel(HomeDashboardFactory.Create(
             new MachineIdentity("MECHREVO", "Offline", "Preview", "CPU", "test"), []),
-            new ApplicationSettings { UiThemeCode = theme }, new NoSettings(), new NoStartup());
+            new ApplicationSettings { UiThemeCode = theme, UiLanguageCode = language }, new NoSettings(), new NoStartup());
         var window = new MainWindow(vm) { AllowApplicationClose = true };
         try
         {

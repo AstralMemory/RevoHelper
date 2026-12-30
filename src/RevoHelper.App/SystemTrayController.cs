@@ -73,6 +73,7 @@ public sealed class SystemTrayController : IDisposable
             nameof(MainWindowViewModel.SelectedTurboStrategy) or
             nameof(MainWindowViewModel.SelectedCustomProfileIndex) or
             nameof(MainWindowViewModel.IsBasicTurboActive) or
+            nameof(MainWindowViewModel.SelectedUiThemeCode) or
             nameof(MainWindowViewModel.SelectedUiLanguageCode))
         {
             dispatcher.BeginInvoke(RefreshProfileMarkers);
@@ -82,11 +83,13 @@ public sealed class SystemTrayController : IDisposable
     private void ApplyMenuTheme()
     {
         if (Forms.SystemInformation.HighContrast) menu.RenderMode = Forms.ToolStripRenderMode.ManagerRenderMode;
-        else menu.Renderer = new TrayMenuRenderer(viewModel.SelectedUiThemeCode);
+        else menu.Renderer = new TrayMenuRenderer(viewModel.SelectedUiThemeCode, viewModel.SelectedProfileId);
     }
 
     private void RefreshProfileMarkers()
     {
+        if (disposed) return;
+        if (menu.Visible) ApplyMenuTheme();
         var current = viewModel.ActivePlatformSelection;
         var english = viewModel.SelectedUiLanguageCode == "en-US";
         showItem.Text = english ? "Show RevoHelper" : "显示 RevoHelper";

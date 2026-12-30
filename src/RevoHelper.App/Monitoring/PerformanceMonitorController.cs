@@ -28,15 +28,21 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
     private ProcessTarget? manualTarget;
     private DateTimeOffset nextManualSearch;
     private bool closing;
+    private readonly Action<string, string>? diagnostic;
+    private (int Pid, DateTimeOffset Start)? waitingFor;
+    private long? waitingSince;
+    private long? lastWaitLog;
+    private FrameRateStatus lastStatus = FrameRateStatus.Stopped;
 
     public event Action? SettingsRequested;
 
     public PerformanceMonitorController(string path, PerformanceMonitorPanelViewModel panel,
         IFrameRateSource? frameSource = null, IManualFrameTargetResolver? manualTargets = null,
         IProcessTargetProvider? targets = null, Func<MemoryReading?>? memoryReader = null,
-        Func<IntPtr, bool?>? isFullScreen = null)
+        Func<IntPtr, bool?>? isFullScreen = null, Action<string, string>? diagnostic = null)
     {
         this.panel = panel;
+        this.diagnostic = diagnostic;
         this.memoryReader = memoryReader ?? WindowsSystemStatusReader.ReadMemory;
         this.isFullScreen = isFullScreen ?? FullScreenWatch.OnWindows().IsFullScreen;
         store = new(path);
@@ -52,6 +58,9 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         panel.SourceModeChanged += OnSourceModeChanged;
         panel.ProgramSelectionChanged += OnProgramSelectionChanged;
         panel.ProgramAddRequested += AddProgram;
+        panel.WindowTargetsRequested += this.targets.GetWindowTargets;
+        panel.WindowAddRequested += AddWindow;
+        panel.CaptureDiagnostics = this.frameSource.GetDiagnostics;
         panel.ProgramRemoveRequested += RemoveProgram;
         timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(500) };
         timer.Tick += (_, _) => Refresh();
@@ -121,21 +130,38 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         { panel.ReportProblem("程序记录暂未保存：" + error.Message); }
     }
 
-    private void AddProgram(string executablePath)
+    private void AddProgram(string executablePath) => SaveAndPin(executablePath, null);
+
+    private bool AddWindow(ProcessTarget target)
+    {
+        if (closing || target.ProcessId <= 0 || target.ProcessId == Environment.ProcessId) return false;
+        // Resolve only the clicked instance. A process may have closed and its PID been reused since the listing.
+        if (manualTargets.GetWindowExecutablePath(target) is not { } path)
+        {
+            panel.ReportProblem("无法读取这个窗口的程序。请刷新列表，或直接选择程序文件。");
+            return false;
+        }
+        return SaveAndPin(path, target);
+    }
+
+    private bool SaveAndPin(string executablePath, ProcessTarget? picked)
     {
         try
         {
             var added = programs.Add(executablePath, DateTimeOffset.UtcNow);
             panel.ReplacePrograms(programs.Load(), added.Id);
-            if (panel.IsAutomatic) panel.IsAutomatic = false;
-            else
-            {
-                Change(preferences with { SelectedProgramId = added.Id });
-                RememberSelection(); UpdateManualTarget(force: true); Refresh();
-            }
+            Change(preferences with { IsAutomatic = false, SelectedProgramId = added.Id });
+            RememberSelection();
+            // Keep the instance that owned the window, even if a newer instance runs from the same path.
+            UpdateManualTarget(force: true, picked: picked is null ? null : picked with { DisplayName = added.DisplayName });
+            Refresh();
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
-        { panel.ReportProblem("未能添加程序：" + error.Message); }
+        {
+            panel.ReportProblem("未能添加程序：" + error.Message);
+            return false;
+        }
     }
 
     private void RemoveProgram(string id)
@@ -151,12 +177,13 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         { panel.ReportProblem("未能移除记录：" + error.Message); }
     }
 
-    private void UpdateManualTarget(bool force = false)
+    private void UpdateManualTarget(bool force = false, ProcessTarget? picked = null)
     {
         if (panel.IsAutomatic) return;
         var now = DateTimeOffset.UtcNow;
         if (!force && now < nextManualSearch) return;
         nextManualSearch = now.AddSeconds(1);
+        var previous = manualTarget;
         var selected = panel.SelectedProgram;
         if (selected is null)
         {
@@ -164,11 +191,11 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         }
         else if (force || manualTarget is null || manualTarget.ProcessId <= 0 || !targets.IsAlive(manualTarget))
         {
-            // Only explicitly added executable paths are resolved. Never build a list of unrelated windows.
-            manualTarget = manualTargets.FindRunning(selected.ExecutablePath)
-                ?? new(-1, DateTimeOffset.MinValue, Path.GetFileNameWithoutExtension(selected.ExecutablePath), selected.DisplayName);
+            // Re-match only the saved image path. A normal refresh never enumerates windows.
+            manualTarget = picked ?? manualTargets.FindRunning(selected.ExecutablePath)
+                ?? new(-1, DateTimeOffset.MinValue, selected.DisplayName, selected.DisplayName);
         }
-        frameSource.SetPinnedTarget(manualTarget);
+        if (manualTarget != previous) frameSource.SetPinnedTarget(manualTarget);
     }
 
     private async Task SetEnabledAsync(bool enabled)
@@ -197,7 +224,7 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
                     };
                     ShowReadings(monitor, null);
                 }
-                UpdateManualTarget(force: true);
+                UpdateManualTarget();
                 timer.Start();
                 await frameSource.StartAsync();
             }
@@ -221,6 +248,40 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         var fps = frameSource.GetSnapshot();
         if (monitor is not null) ShowReadings(monitor, fps);
         panel.ApplyFrameRateStatus(fps);
+        if (diagnostic is not null) ObserveCapture(fps, Environment.TickCount64);
+    }
+
+    // Keep enough evidence for a report made after reopening the monitor, without logging on each tick.
+    // Background windows can legitimately be static. A prolonged wait is an observation, not an error.
+    private void ObserveCapture(FrameRateSnapshot frame, long now)
+    {
+        var changed = lastStatus != frame.Status;
+        lastStatus = frame.Status;
+        if (frame.Status == FrameRateStatus.WaitingForFrames && frame.Target is { ProcessId: > 0 } target)
+        {
+            var key = (target.ProcessId, target.StartedAtUtc);
+            if (key != waitingFor)
+            {
+                waitingFor = key;
+                waitingSince = now;
+            }
+            if (waitingSince is not { } started || now - started < 15_000 ||
+                lastWaitLog is { } last && now - last < 300_000) return;
+            lastWaitLog = now;
+            waitingSince = null;
+        }
+        else
+        {
+            waitingFor = null;
+            if (!changed || frame.Status is not (FrameRateStatus.Unavailable or FrameRateStatus.Starting)) return;
+        }
+
+        if (panel.ReadCaptureReport(DateTimeOffset.UtcNow) is not { } report ||
+            report.Capture.Status != frame.Status || (frame.Status == FrameRateStatus.Starting && report.Capture.FailureKind is null)) return;
+        var sample = report.Capture;
+        diagnostic!("frame-capture", $"{(report.Automatic ? "auto" : "manual")} {report.Status} " +
+            $"parsed={sample.ParsedFrames} target={sample.TargetFrames} retries={sample.RetryCount} " +
+            $"exit={sample.LastExitCode?.ToString() ?? "-"} reason={report.Failure}");
     }
 
     /// <summary>Puts the latest readings on screen. Wanted only in full screen, the window hides while no program fills
@@ -263,6 +324,9 @@ public sealed class PerformanceMonitorController : IAsyncDisposable
         panel.SourceModeChanged -= OnSourceModeChanged;
         panel.ProgramSelectionChanged -= OnProgramSelectionChanged;
         panel.ProgramAddRequested -= AddProgram;
+        panel.WindowTargetsRequested -= targets.GetWindowTargets;
+        panel.WindowAddRequested -= AddWindow;
+        panel.CaptureDiagnostics = null;
         panel.ProgramRemoveRequested -= RemoveProgram;
     }
     public async ValueTask DisposeAsync()

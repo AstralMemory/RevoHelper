@@ -142,6 +142,16 @@ public sealed class PerformanceMonitorPanelViewModelTests
         Assert.Equal("正在测量：one\n没有收到它的画面，FPS 显示“—”。", panel.StatusText);
     }
 
+    [Theory]
+    [InlineData(FrameRateStatus.Starting, "帧率采集意外退出，正在重试…", "Retrying")]
+    [InlineData(FrameRateStatus.Unavailable, "帧率采集意外退出，已重试两次。请关闭小窗后再开启。", "two retries")]
+    public void CaptureFailureIsVisibleEvenBeforeManualSelection(FrameRateStatus status, string detail, string english)
+    {
+        var panel = new PerformanceMonitorPanelViewModel { IsManual = true };
+        panel.ApplyFrameRateStatus(new(null, null, DateTimeOffset.UtcNow, status, detail));
+        Assert.Contains(english, RevoHelper.App.Presentation.UiTextCatalog.Translate(panel.StatusText, "en-US"));
+    }
+
     [Fact]
     public void Problems_AreReported_AndDoNotReplaceTheSourceLine()
     {

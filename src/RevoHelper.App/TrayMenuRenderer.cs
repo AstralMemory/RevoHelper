@@ -10,11 +10,11 @@ namespace RevoHelper.App;
 /// check box; it stays a checked item, so a screen reader still says so. Not for high contrast, where the menu must
 /// keep Windows' own colors.
 /// </summary>
-public sealed class TrayMenuRenderer(string? theme) : Forms.ToolStripProfessionalRenderer
+public sealed class TrayMenuRenderer(string? theme, string? profileId) : Forms.ToolStripProfessionalRenderer
 {
     private readonly bool dark = AppTheme.Normalize(theme) == AppTheme.Dark;
 
-    private Color Shade(string key) => ColorTranslator.FromHtml(AppTheme.ColorOf(key, theme));
+    private Color Shade(string key) => ColorTranslator.FromHtml(AppTheme.ColorOf(key, theme, profileId));
 
     protected override void OnRenderToolStripBackground(Forms.ToolStripRenderEventArgs e) =>
         e.Graphics.Clear(Shade(dark ? "RaisedBrush" : "SurfaceBrush"));

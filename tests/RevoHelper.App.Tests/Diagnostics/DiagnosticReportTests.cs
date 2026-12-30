@@ -6,6 +6,7 @@ using RevoHelper.App.Settings;
 using RevoHelper.Core.Control;
 using RevoHelper.Core.Dashboard;
 using RevoHelper.Core.Hardware;
+using RevoHelper.Core.Monitoring;
 using RevoHelper.Core.Telemetry;
 
 namespace RevoHelper.App.Tests.Diagnostics;
@@ -130,6 +131,26 @@ public sealed class DiagnosticReportTests : IDisposable
         Assert.Contains("XtuService（Intel XTU）：运行中", text);
         Assert.Contains("line199: ok", text);
         Assert.DoesNotContain("line49: ok", text);                       // only the last 150 lines
+    }
+
+    [Theory]
+    [InlineData(0, 0, "本轮尚未解析到任何帧")]
+    [InlineData(180, 0, "本轮有帧，尚未收到当前目标的帧")]
+    [InlineData(180, 12, "目标有过帧，最近样本不足")]
+    public void FrameCapture_SeparatesCollectorAndTargetWithoutIncludingPrivateErrors(int all, int target, string reason)
+    {
+        var capture = new FrameCaptureDiagnostics(FrameRateStatus.WaitingForFrames, 1, -1, all, target,
+            @"private-title C:\games\private.exe", all > 0 ? At : null, target > 0 ? At : null);
+        var app = App() with { FrameCapture = new(false, true, At, capture) };
+        var full = DiagnosticReportFormatter.Full(app, Facts(), At, NoNames);
+        Assert.Contains("[帧率采集]", full);
+        Assert.Contains("手动指定", full);
+        Assert.Contains(reason, full);
+        Assert.Contains($"本轮解析 {all} 帧", full);
+        Assert.Contains($"目标 {target} 帧", full);
+        Assert.Contains("自动重试 1 次 · 上次退出码 -1", full);
+        Assert.DoesNotContain("private", full);
+        Assert.DoesNotContain("帧率采集", DiagnosticReportFormatter.Brief(app, Facts(), At, NoNames));
     }
 
     [Fact]

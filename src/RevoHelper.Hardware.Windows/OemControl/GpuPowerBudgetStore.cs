@@ -28,7 +28,7 @@ public sealed class JsonGpuPowerBudgetStore(string path) : IGpuPowerBudgetStore
             try
             {
                 File.WriteAllText(temporary, JsonSerializer.Serialize(updated));
-                File.Move(temporary, path, true);
+                SettingsFile.Replace(temporary, path);
                 records[profile] = record;
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }

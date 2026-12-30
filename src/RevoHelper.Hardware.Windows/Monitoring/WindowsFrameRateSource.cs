@@ -4,12 +4,18 @@ using RevoHelper.Core.Monitoring;
 
 namespace RevoHelper.Hardware.Windows.Monitoring;
 
+/// <summary>One collector lifetime. Returns its exit code after releasing the session and process.</summary>
+public delegate Task<int> FrameCaptureAttempt(
+    Action onStarted, Action<PresentedFrame> onFrame, CancellationToken cancellationToken);
+
 /// <summary>
 /// Read-only ETW render-present capture in an owned, hidden upstream PresentMon process. No game injection,
 /// service installation, hardware queries, or CSV files. The main UI can be hidden without pausing capture.
 /// </summary>
 public sealed class WindowsFrameRateSource : IFrameRateSource
 {
+    private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5)];
+    private readonly FrameCaptureAttempt capture;
     private readonly object sync = new();
     private readonly SemaphoreSlim lifecycle = new(1, 1);
     private readonly IProcessTargetProvider targets;
@@ -21,16 +27,23 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
     private Task? captureTask;
     private FrameRateStatus status = FrameRateStatus.Stopped;
     private string? errorDetail;
+    private int retryCount;
+    private int? lastExitCode;
+    private long parsedFrames, targetFrames;
+    private DateTimeOffset? lastFrameUtc, lastTargetFrameUtc;
+    private string? failureKind;
     private bool disposed;
 
     public WindowsFrameRateSource(
         IProcessTargetProvider? targets = null,
         TimeProvider? timeProvider = null,
-        string? executablePath = null)
+        string? executablePath = null,
+        FrameCaptureAttempt? capture = null)
     {
         this.targets = targets ?? new WindowsProcessTargetProvider();
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.executablePath = executablePath;
+        this.capture = capture ?? CaptureOnceAsync;
     }
 
     public async Task StartAsync(CancellationToken cancellationToken = default)
@@ -44,10 +57,9 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
             lifetimeCancellation = new CancellationTokenSource();
             lock (sync)
             {
-                status = FrameRateStatus.Starting;
-                errorDetail = null;
-                accumulator.Reset();
-                RefreshTargetUnsafe();
+                retryCount = 0;
+                lastExitCode = null;
+                BeginAttemptUnsafe();
             }
             // Extraction and process startup do not block the WPF dispatcher.
             captureTask = Task.Run(() => RunCaptureAsync(lifetimeCancellation.Token), CancellationToken.None);
@@ -75,8 +87,9 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
     {
         lock (sync)
         {
+            var previous = selection.CurrentTarget;
             selection.SetPinnedTarget(target);
-            accumulator.SetTarget(selection.CurrentTarget);
+            UpdateTargetUnsafe(previous);
         }
     }
 
@@ -89,11 +102,20 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
             {
                 return new(selection.CurrentTarget, null, now, status, errorDetail);
             }
-            if (selection.PinnedTarget is not null && selection.CurrentTarget is null)
+            if (selection.PinnedTarget is { } pin && (pin.ProcessId <= 0 || selection.CurrentTarget is null))
             {
                 return new(selection.PinnedTarget, null, now, FrameRateStatus.TargetExited, "固定的程序已退出，请重新选择。");
             }
             return accumulator.GetSnapshot(now);
+        }
+    }
+
+    public FrameCaptureDiagnostics GetDiagnostics()
+    {
+        lock (sync)
+        {
+            return new(GetSnapshot().Status, retryCount, lastExitCode, parsedFrames, targetFrames,
+                failureKind, lastFrameUtc, lastTargetFrameUtc);
         }
     }
 
@@ -154,12 +176,99 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
         return info;
     }
 
+    private void BeginAttemptUnsafe()
+    {
+        status = FrameRateStatus.Starting;
+        errorDetail = failureKind = null;
+        parsedFrames = targetFrames = 0;
+        lastFrameUtc = lastTargetFrameUtc = null;
+        accumulator.Reset();
+        RefreshTargetUnsafe();
+    }
+
     private async Task RunCaptureAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            // This is a continuous capture. Even exit code zero is unexpected unless we asked it to stop.
+            // A quiet game or a missing target never ends an attempt and never consumes a retry.
+            for (var attempt = 0; ; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var exitCode = await capture(OnStarted, OnFrame, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (sync)
+                {
+                    lastExitCode = exitCode;
+                    failureKind = "exit";
+                    accumulator.Reset();
+                    if (attempt == RetryDelays.Length)
+                    {
+                        status = FrameRateStatus.Unavailable;
+                        errorDetail = "帧率采集意外退出，已重试两次。请关闭小窗后再开启。";
+                        return;
+                    }
+                    status = FrameRateStatus.Starting;
+                    errorDetail = "帧率采集意外退出，正在重试…";
+                }
+                await Task.Delay(RetryDelays[attempt], timeProvider, cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (sync)
+                {
+                    retryCount++;
+                    BeginAttemptUnsafe();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Closing the monitor or the app also cancels a pending retry.
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
+        {
+            // Startup and verification errors are not unexpected exits. Never include paths or stderr in diagnostics.
+            lock (sync)
+            {
+                failureKind = error switch
+                {
+                    FileNotFoundException or DirectoryNotFoundException or Win32Exception { NativeErrorCode: 2 or 3 } => "missing",
+                    UnauthorizedAccessException or Win32Exception { NativeErrorCode: 5 or 740 } => "denied",
+                    _ => status == FrameRateStatus.Starting ? "start" : "read"
+                };
+                errorDetail = status == FrameRateStatus.Starting
+                    ? "帧率采集无法启动。请查看诊断报告。"
+                    : "帧率采集通信异常。请关闭小窗后再开启。";
+                status = FrameRateStatus.Unavailable;
+            }
+        }
+    }
+
+    private void OnStarted()
+    {
+        lock (sync) status = FrameRateStatus.WaitingForFrames;
+    }
+
+    private void OnFrame(PresentedFrame frame)
+    {
+        lock (sync)
+        {
+            var now = timeProvider.GetUtcNow();
+            parsedFrames++;
+            lastFrameUtc = now;
+            if (frame.ProcessId != selection.CurrentTarget?.ProcessId) return;
+            targetFrames++;
+            lastTargetFrameUtc = now;
+            accumulator.Add(frame, now);
+        }
+    }
+
+    private async Task<int> CaptureOnceAsync(Action onStarted, Action<PresentedFrame> onFrame, CancellationToken cancellationToken)
     {
         var sessionName = $"RevoHelper.FPS.{Environment.ProcessId}.{Guid.NewGuid():N}";
         Process? process = null;
         Microsoft.Win32.SafeHandles.SafeFileHandle? job = null;
         Task? targetLoop = null;
+        Task? outputReader = null;
         Task? errorReader = null;
         FileStream? executableLock = null;
         using var captureCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -171,39 +280,17 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
             cancellationToken.ThrowIfCancellationRequested();
             process = new Process { StartInfo = CreateStartInfo(executableLock.Name, sessionName) };
             if (!process.Start()) throw new InvalidOperationException("FPS 采集组件未能启动。");
-            job = PresentMonProcessLifetime.AttachKillOnCloseJob(process);
-            var parser = new PresentMonCsvParser();
-            lock (sync) status = FrameRateStatus.WaitingForFrames;
+            try { job = PresentMonProcessLifetime.AttachKillOnCloseJob(process); }
+            catch (Win32Exception) when (process.HasExited) { return process.ExitCode; }
+            onStarted();
             targetLoop = RefreshTargetsAsync(captureCancellation.Token);
-            errorReader = ReadErrorAsync(process.StandardError, captureCancellation.Token);
-            while (!captureCancellation.IsCancellationRequested)
-            {
-                var line = await process.StandardOutput.ReadLineAsync(captureCancellation.Token).ConfigureAwait(false);
-                if (line is null) break;
-                if (!parser.TryRead(line, out var frame)) continue;
-                lock (sync) accumulator.Add(frame, timeProvider.GetUtcNow());
-            }
-            if (!cancellationToken.IsCancellationRequested)
-            {
-                await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
-                lock (sync)
-                {
-                    status = FrameRateStatus.Unavailable;
-                    errorDetail ??= $"FPS 采集已停止（{process.ExitCode}）；可关闭后重新开启。";
-                }
-            }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Normal stop; stale data is not reused on the next start.
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Win32Exception or InvalidOperationException)
-        {
-            lock (sync)
-            {
-                status = FrameRateStatus.Unavailable;
-                errorDetail = "FPS 采集暂不可用：" + exception.Message;
-            }
+            errorReader = DrainErrorsAsync(process.StandardError, captureCancellation.Token);
+            outputReader = ReadFramesAsync(process.StandardOutput, onFrame, captureCancellation.Token);
+            // A redirected Windows pipe may stay blocked in a read even after cancellation.
+            // Stop the owned session in finally before waiting for the reader to finish.
+            await outputReader.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            return process.ExitCode;
         }
         finally
         {
@@ -230,6 +317,7 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
             process?.Dispose();
             executableLock?.Dispose();
             if (targetLoop is not null) await IgnoreCancellationAsync(targetLoop).ConfigureAwait(false);
+            if (outputReader is not null) await IgnoreCancellationAsync(outputReader).ConfigureAwait(false);
             if (errorReader is not null) await IgnoreCancellationAsync(errorReader).ConfigureAwait(false);
         }
     }
@@ -244,18 +332,39 @@ public sealed class WindowsFrameRateSource : IFrameRateSource
         while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
     }
 
-    private void RefreshTargetUnsafe() => accumulator.SetTarget(selection.Refresh(targets));
-
-    private async Task ReadErrorAsync(StreamReader reader, CancellationToken cancellationToken)
+    private void RefreshTargetUnsafe()
     {
-        // Drain stderr to avoid deadlocking a pipe; retain only a bounded useful failure message, no history/log file.
-        while (await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        var previous = selection.CurrentTarget;
+        selection.Refresh(targets);
+        UpdateTargetUnsafe(previous);
+    }
+
+    private void UpdateTargetUnsafe(ProcessTarget? previous)
+    {
+        var current = selection.CurrentTarget;
+        if (current?.ProcessId != previous?.ProcessId || current?.StartedAtUtc != previous?.StartedAtUtc)
         {
-            if (line.Contains("error", StringComparison.OrdinalIgnoreCase) || line.Contains("denied", StringComparison.OrdinalIgnoreCase))
-            {
-                lock (sync) errorDetail = line.Length <= 300 ? line : line[..300];
-            }
+            targetFrames = 0;
+            lastTargetFrameUtc = null;
         }
+        accumulator.SetTarget(current);
+    }
+
+    private static async Task ReadFramesAsync(StreamReader reader, Action<PresentedFrame> onFrame, CancellationToken cancellationToken)
+    {
+        var parser = new PresentMonCsvParser();
+        while (!cancellationToken.IsCancellationRequested &&
+               await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            if (parser.TryRead(line, out var frame)) onFrame(frame);
+        }
+    }
+
+    private static async Task DrainErrorsAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        // A full stderr pipe stalls the child. Its contents can include private paths.
+        var buffer = new char[1024];
+        while (await reader.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false) != 0) { }
     }
 
     private static async Task IgnoreCancellationAsync(Task task)

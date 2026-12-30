@@ -73,7 +73,7 @@ public sealed partial class MainWindowViewModel
             brief ? "正在生成简短报告…" : "正在生成完整报告，读取显卡功耗大约需要 10 秒…",
             async token =>
             {
-                var state = CaptureDiagnosticState();
+                var state = CaptureDiagnosticState(detail);
                 var facts = await diagnosticReport!.ReadAsync(detail, token);
                 token.ThrowIfCancellationRequested();
                 return DiagnosticReportFormatter.Format(state, facts, detail, utcNow().ToLocalTime(), DiagnosticPrivacy.ForCurrentUser());
@@ -156,7 +156,7 @@ public sealed partial class MainWindowViewModel
         .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? ReleaseVersionText;
 
-    private DiagnosticAppState CaptureDiagnosticState()
+    private DiagnosticAppState CaptureDiagnosticState(DiagnosticReportDetail detail)
     {
         var capabilities = runtimeCapabilities;
         var features = capabilities is null
@@ -188,7 +188,10 @@ public sealed partial class MainWindowViewModel
             Devices.ToArray(),
             ConflictServices.Select(service => $"{service.ServiceName}（{service.DisplayName}）：{service.StatusText}").ToArray(),
             Dashboard.Identity.ProcessorCoreCount,
-            Dashboard.Identity.ProcessorThreadCount);
+            Dashboard.Identity.ProcessorThreadCount)
+        {
+            FrameCapture = detail == DiagnosticReportDetail.Full ? Monitor.ReadCaptureReport(utcNow()) : null
+        };
     }
 
     private string FeatureReason(HardwareFeature feature, HardwareFeatureCapability capability)

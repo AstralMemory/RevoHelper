@@ -31,12 +31,25 @@ public sealed record FrameRateSnapshot(
     string? Detail = null,
     double? OnePercentLowFramesPerSecond = null);
 
+/// <summary>Frame counts describe the current collector run. The target count also resets on a
+/// target change. No process identity, window title, file path or free-form error text is included.</summary>
+public sealed record FrameCaptureDiagnostics(
+    FrameRateStatus Status,
+    int RetryCount,
+    int? LastExitCode,
+    long ParsedFrames,
+    long TargetFrames,
+    string? FailureKind = null,
+    DateTimeOffset? LastFrameUtc = null,
+    DateTimeOffset? LastTargetFrameUtc = null);
+
 public interface IFrameRateSource : IAsyncDisposable
 {
     Task StartAsync(CancellationToken cancellationToken = default);
     Task StopAsync(CancellationToken cancellationToken = default);
     void SetPinnedTarget(ProcessTarget? target);
     FrameRateSnapshot GetSnapshot();
+    FrameCaptureDiagnostics? GetDiagnostics() => null;
 }
 
 public interface IProcessTargetProvider

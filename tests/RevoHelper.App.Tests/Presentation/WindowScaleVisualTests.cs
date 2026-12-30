@@ -6,18 +6,141 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using System.Xml.Linq;
+using RevoHelper.App.Controls;
 using RevoHelper.App.Presentation;
 using RevoHelper.App.Settings;
 using RevoHelper.Core.Control;
 using RevoHelper.Core.Dashboard;
 using RevoHelper.Core.Fans;
 using RevoHelper.Core.Hardware;
+using RevoHelper.Core.Telemetry;
 
 namespace RevoHelper.App.Tests.Presentation;
 
 [Collection("Display language")]
 public sealed class WindowScaleVisualTests
 {
+    [Fact]
+    public void ProfileAccent_FollowsTheOpenKeyboardPageAndThemeWithoutChangingHardwareColors() => RunOnSta(() =>
+    {
+        var quick = OneClickChoiceTests.QuickControls.Create();
+        quick.KeyboardLighting = new(true, "PerKey");
+        var vm = CreateProfilePreview((IQuickControlsController)(object)quick);
+        vm.OpenKeyboardControlsAsync(default).GetAwaiter().GetResult();
+        vm.ApplyKeyControlsUpdate(new(true, true, false, false, true), new(true, true, true));
+        var window = new MainWindow(vm) { AllowApplicationClose = true };
+        try
+        {
+            var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
+            var row = Assert.IsType<SettingRow>(window.FindName("WinKeyControlRow"));
+            var toggle = Assert.IsType<CheckBox>(row.Content);
+            var symbol = Assert.IsType<ContentControl>(row.Icon);
+            var wifi = Assert.IsType<CheckBox>(window.FindName("WifiControlTile"));
+            var off = Assert.IsType<CheckBox>(window.FindName("TouchpadControlTile"));
+            Border Part(CheckBox control, string name) => Assert.IsType<Border>(control.Template.FindName(name, control));
+            foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
+            {
+                vm.SelectedUiThemeCode = theme;
+                var cpu = window.Resources["CpuBrush"];
+                var danger = window.Resources["DangerTextBrush"];
+                foreach (var profile in new[] { "office", "balanced", "turbo", "custom" })
+                {
+                    vm.SelectProfile(profile);
+                    FlushLayout(viewport);
+                    Assert.Equal((Color)ColorConverter.ConvertFromString(vm.FanAccentColor),
+                        Assert.IsType<SolidColorBrush>(Part(toggle, "Track").Background).Color);
+                    Assert.Same(window.Resources["AccentBrush"], Part(wifi, "Tile").BorderBrush);
+                    var mint = profile == "office" && theme == AppTheme.Light;
+                    Assert.Same(window.Resources[mint ? "DeviceOnSurfaceBrush" : "AccentSoftBrush"], Part(wifi, "Tile").Background);
+                    Assert.Same(window.Resources[mint ? "DeviceOnTileBrush" : "AccentBrush"], Part(wifi, "IconTile").Background);
+                    Assert.Same(window.Resources[mint ? "AccentTextBrush" : "OnAccentBrush"], wifi.Foreground);
+                    Assert.Same(window.Resources["OnAccentBrush"], off.Foreground);
+                    Assert.Same(window.Resources["AccentBrush"], symbol.Foreground);
+                    Assert.Same(window.Resources["DisabledTrackBrush"], Part(off, "IconTile").Background);
+                    Assert.Same(cpu, window.Resources["CpuBrush"]);
+                    Assert.Same(danger, window.Resources["DangerTextBrush"]);
+                    SaveOfflineImage(viewport, size, $"keys-{profile}-{theme}");
+                }
+            }
+            Assert.Empty(quick.Toggles);
+        }
+        finally { window.Close(); }
+    });
+
+    [Fact]
+    public void ProfileAccent_PowerChoicesFollowTheModeWhileTheBatteryKeepsItsColor() => RunOnSta(() =>
+    {
+        var charge = new OneClickChoiceTests.Charge();
+        charge.Report(new(Enabled: true, Message: "限充运行中：已达上限，当前未充电。"));
+        using var experiments = new ExperimentalControlsViewModel(chargeController: charge);
+        var vm = CreateProfilePreview((IQuickControlsController)(object)OneClickChoiceTests.QuickControls.Create(), experiments);
+        vm.OpenBatteryAsync(default).GetAwaiter().GetResult();
+        var window = new MainWindow(vm) { AllowApplicationClose = true };
+        try
+        {
+            var (viewport, size) = ArrangeOfflineDrawer(window, vm, 100);
+            var toggle = Assert.IsType<CheckBox>(window.FindName("ExperimentalChargeToggle"));
+            var choice = Assert.IsType<RadioButton>(window.FindName("ChargeLimitEighty"));
+            var bar = Assert.IsType<BatteryBar>(window.FindName("BatteryLevel"));
+            foreach (var profile in new[] { "balanced", "office", "custom", "turbo" })
+            {
+                vm.SelectProfile(profile);
+                FlushLayout(viewport);
+                Assert.Same(window.Resources["SettingsAccentBrush"], Assert.IsType<Border>(toggle.Template.FindName("Track", toggle)).Background);
+                Assert.Same(window.Resources["AccentBrush"], Assert.IsType<Border>(choice.Template.FindName("Chip", choice)).BorderBrush);
+                Assert.Same(window.Resources["ChargeLevelBrush"], bar.Fill);
+                Assert.Same(window.Resources["ChargeLevelTextBrush"], bar.InkOnFill);
+                var home = Assert.IsType<Grid>(window.FindName("BatteryLevelBar"));
+                Assert.Same(window.Resources["HomeBatteryBrush"], Assert.IsType<Border>(home.Children[1]).Background);
+                SaveOfflineImage(viewport, size, $"power-{profile}");
+            }
+            Assert.Empty(charge.Enabled);
+        }
+        finally { window.Close(); }
+    });
+
+    [Theory]
+    [InlineData(70)]
+    [InlineData(100)]
+    [InlineData(130)]
+    public void FanCurve_RealisticTableKeepsAllEditorsAndTracksTheCurrentTemperature(int scale) => RunOnSta(() =>
+    {
+        int[] temperatures = [0, 48, 52, 56, 60, 64, 68, 72, 76, 80, 85];
+        int[] duties = [0, 11, 35, 40, 50, 55, 60, 70, 80, 90, 100];
+        var points = temperatures.Select((t, i) => new FanCurvePoint(i, t, Math.Max(t - 3, 0), duties[i]))
+            .Concat(Enumerable.Range(11, 5).Select(i => new FanCurvePoint(i, 255, 255, 100))).ToArray();
+        var vm = CreateProfilePreview();
+        vm.OpenFanCurve();
+        var window = new MainWindow(vm) { AllowApplicationClose = true };
+        try
+        {
+            vm.SelectProfile("office");
+            vm.ApplyFanTable(new("Office", true, points, points));
+            var (viewport, size) = ArrangeOfflineDrawer(window, vm, scale);
+            var chart = Assert.IsType<FanCurveChart>(window.FindName("FanCurveChart"));
+            var editors = Assert.IsType<ItemsControl>(window.FindName("FanPointEditors"));
+            Assert.False(chart.IsEnabled);
+            Assert.Equal(54, chart.CurrentTemperature);
+            Assert.Equal(temperatures, chart.ItemsSource!.Select(p => p.UpTemperatureC));
+            Assert.Equal(duties.Length, editors.Items.Count);
+            SaveOfflineImage(viewport, size, $"fan-office-{scale}");
+            vm.SelectProfile("custom");
+            vm.ApplyFanTable(new("Profile1", true, points, points));
+            vm.SelectFanChannel(false);
+            Assert.True(vm.IsFanCurveValid);
+            FlushLayout(viewport);
+            Assert.True(chart.IsEnabled);
+            Assert.Equal(48, chart.CurrentTemperature);
+            Assert.Equal(duties, chart.ItemsSource!.Select(p => p.DutyPercent));
+            SaveOfflineImage(viewport, size, $"fan-custom-{scale}");
+            vm.SelectedUiThemeCode = AppTheme.Dark;
+            FlushLayout(viewport);
+            Assert.Equal((Color)ColorConverter.ConvertFromString(vm.FanAccentColor), Assert.IsType<SolidColorBrush>(chart.AccentBrush).Color);
+            SaveOfflineImage(viewport, size, $"fan-custom-dark-{scale}");
+        }
+        finally { window.Close(); }
+    });
+
     [Fact]
     public void FinalCopy_StockFanNoticeUsesPlainLanguageAndHidesProtocolDetails()
     {
@@ -95,7 +218,7 @@ public sealed class WindowScaleVisualTests
 
                 var badge = Assert.IsType<Border>(window.FindName("ReleaseStatusBadge"));
                 var version = Assert.IsType<TextBlock>(window.FindName("ReleaseStatusText"));
-                Assert.Equal("V1.1.1", version.Text);
+                Assert.Equal("V1.1.2", version.Text);
                 Assert.Equal(11, version.FontSize);
                 SaveOfflineImage(viewport, size, $"prerelease-fan-response-{percent}");
                 foreach (var profile in new[] { "office", "balanced", "turbo", "custom" })
@@ -568,6 +691,31 @@ public sealed class WindowScaleVisualTests
         });
     }
 
+    private static MainWindowViewModel CreateProfilePreview(IQuickControlsController? quick = null, ExperimentalControlsViewModel? experiments = null)
+    {
+        var vm = new MainWindowViewModel(HomeDashboardFactory.Create(
+            new MachineIdentity("MECHREVO", "YAOSHI Series", "Offline", "Core Ultra 9 275HX", "test", 24, 24),
+            ["Intel Graphics", "NVIDIA GeForce RTX 5090 Laptop GPU"]), new(), new MemorySettings(), new NoStartup(),
+            platformModeController: new ReadOnlyControlSet("offline"), quickControlsController: quick, experiments: experiments,
+            fanController: new OfflineFan(),
+            systemStatusReader: () => new(new(64UL << 30, 34UL << 30), new(1, 1, 98)));
+        vm.RefreshSystemStatus();
+        vm.ApplyTelemetry(new(DateTimeOffset.Now, [
+            new DeviceTelemetry(DeviceKind.Cpu, "Core Ultra 9 275HX", 18, 54, 26, 3072, 3072, 2155),
+            new DeviceTelemetry(DeviceKind.DiscreteGpu, "NVIDIA GeForce RTX 5090 Laptop GPU", 14, 48, 35, 1185),
+            new DeviceTelemetry(DeviceKind.IntegratedGpu, "Intel Graphics", 4, 54, 1, 1000)]));
+        return vm;
+    }
+
+    private sealed class OfflineFan : IOemFanController
+    {
+        public ValueTask<FanCurveTable?> ReadAsync(CancellationToken token) => throw new InvalidOperationException();
+        public ValueTask<FanResponseSettings?> ReadResponseAsync(CancellationToken token) => throw new InvalidOperationException();
+        public ValueTask<ControlResult> ApplyAsync(FanCurveTable table, FanResponseSettings settings, CancellationToken token) =>
+            throw new InvalidOperationException("A visual change must never write a curve.");
+        public ValueTask<FanRestoreResult> RestoreAsync(string profile, CancellationToken token) => throw new InvalidOperationException();
+    }
+
     private static MainWindowViewModel CreateOfflineViewModel() => new(HomeDashboardFactory.Create(
         new MachineIdentity("MECHREVO", "YAOSHI Series", "Offline layout test", "Core Ultra 9 275HX", "test", 24, 24),
         ["Intel Graphics", "NVIDIA GeForce RTX 5090 Laptop GPU"]), new(), new MemorySettings(), new NoStartup(),
@@ -782,7 +930,7 @@ public sealed class WindowScaleVisualTests
                 {
                     // The version is the last line of the settings.
                     AssertInsideScroll(Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")), scroll, viewport);
-                    Assert.Contains("RevoHelper V1.1.1", Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")).Text);
+                    Assert.Contains("RevoHelper V1.1.2", Assert.IsType<TextBlock>(window.FindName("SettingsVersionFooter")).Text);
                     scroll.ScrollToTop();
                     Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
                     viewport.UpdateLayout();

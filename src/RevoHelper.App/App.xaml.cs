@@ -10,6 +10,7 @@ using RevoHelper.App.Settings;
 using RevoHelper.App.Lifecycle;
 using RevoHelper.App.SystemControl;
 using RevoHelper.App.Monitoring;
+using RevoHelper.App.ProcessCores;
 using RevoHelper.App.Charging;
 using RevoHelper.App.Updates;
 using RevoHelper.Core.Control;
@@ -74,6 +75,7 @@ public partial class App : Application
     private WindowsProcessorBoostController? processorBoostController;
     private AmdCurveSessionStore? amdCurveSession;
     private PerformanceMonitorController? performanceMonitor;
+    private ProcessCoreController? processCores;
     private bool previewOnly;
     // Set in the charge-limit worker process only: the limit runs on a thread of its own.
     private HoldChargeWorkerThread? holdWorkerThread;
@@ -402,8 +404,11 @@ public partial class App : Application
         // Started by hand before the official service is up: that service opens its tray once it starts.
         else if (officialService.Missing) viewModel.WatchOfficialTrayAgain("a start before the official service");
 
-        performanceMonitor = new PerformanceMonitorController(Path.Combine(settingsDirectory, "performance-monitor.json"), viewModel.Monitor);
+        performanceMonitor = new PerformanceMonitorController(Path.Combine(settingsDirectory, "performance-monitor.json"), viewModel.Monitor,
+            diagnostic: RuntimeDiagnosticLog.Write);
         performanceMonitor.SettingsRequested += () => ShowPerformanceMonitorSettings(home.Value);
+        processCores = new ProcessCoreController(Path.Combine(settingsDirectory, ProcessCoreController.FileName), viewModel.ProcessCores,
+            log: RuntimeDiagnosticLog.Write);
         UpdateRendering(viewModel.Monitor);
         viewModel.Monitor.PropertyChanged += MonitorPropertyChanged;
         capabilityIdentity = dashboard.Identity;
@@ -423,6 +428,7 @@ public partial class App : Application
             StartRuntimeCapabilityProbe(gcuStatusSource, gpuOutputController, viewModel);
         };
         performanceMonitor.Initialize();
+        processCores.Initialize();
         _ = ApplyAutomaticRefreshRateForCurrentPowerSourceAsync(viewModel);
         StartConflictServiceDetection(viewModel);
         StartFollowingMovedExecutable(startupRegistration);
@@ -715,6 +721,7 @@ public partial class App : Application
         directBackendProbe?.Dispose();
         if (mainViewModel is not null) mainViewModel.Monitor.PropertyChanged -= MonitorPropertyChanged;
         performanceMonitor?.CloseWindows();
+        processCores?.Stop();
         mainViewModel?.BeginShutdown();
         // A tray exit has already waited, for as long as it took, for the performance change
         // under way (see SystemTrayController). Other exits (Windows shutting down or signing
@@ -770,6 +777,9 @@ public partial class App : Application
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             BoundedShutdown.Run(() => processorBoostController.RecoverAsync(timeout.Token).AsTask(), TimeSpan.FromSeconds(3));
         }
+        // Programs keep the cores they were given for as long as they run, so they get their own back here.
+        if (processCores is not null && !BoundedShutdown.Run(() => processCores.DisposeAsync().AsTask(), TimeSpan.FromSeconds(3)))
+            RuntimeDiagnosticLog.Write("cores", "Closed: giving the cores back did not finish in time.");
         if (performanceMonitor is not null)
             BoundedShutdown.Run(() => performanceMonitor.DisposeAsync().AsTask(), TimeSpan.FromSeconds(3));
         // Even a synchronous native read/dispose must not hold the UI shutdown forever.

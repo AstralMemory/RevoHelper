@@ -47,7 +47,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
-        AppTheme.Apply(Resources, viewModel.SelectedUiThemeCode);
+        AppTheme.Apply(Resources, viewModel.SelectedUiThemeCode, viewModel.SelectedProfileId);
         SetResourceReference(ForegroundProperty, "TextBrush");
         viewModel.PropertyChanged += ViewModel_PropertyChanged;
         liquidCoolingRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -67,7 +67,9 @@ public partial class MainWindow : Window
         systemStatusTimer.Tick += (_, _) => RefreshSystemStatusWhileShown();
         IsVisibleChanged += (_, _) => UpdateShutdownCountdownTimer();
         IsVisibleChanged += (_, _) => UpdateSystemStatusTimer();
+        IsVisibleChanged += (_, _) => UpdateProcessCoresPage();
         StateChanged += (_, _) => UpdateSystemStatusTimer();
+        StateChanged += (_, _) => UpdateProcessCoresPage();
         SourceInitialized += (_, _) =>
         {
             windowSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
@@ -310,11 +312,17 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = ViewModel.SelectedUiLanguageCode == "en-US" ? "Add a program to monitor" : "添加需要监控的程序",
-            Filter = ViewModel.SelectedUiLanguageCode == "en-US" ? "Programs (*.exe)|*.exe" : "可执行程序 (*.exe)|*.exe",
+            Filter = ViewModel.SelectedUiLanguageCode == "en-US"
+                ? "Programs (*.exe, *.game, *.bin)|*.exe;*.game;*.bin"
+                : "程序文件 (*.exe, *.game, *.bin)|*.exe;*.game;*.bin",
             CheckFileExists = true,
             Multiselect = false
         };
-        if (dialog.ShowDialog(this) == true) ViewModel.Monitor.AddProgram(dialog.FileName);
+        if (dialog.ShowDialog(this) == true)
+        {
+            ViewModel.Monitor.AddProgram(dialog.FileName);
+            ShowSelectedMonitorProgram();
+        }
     }
 
     private void RemoveMonitorProgram_Click(object sender, RoutedEventArgs e) =>
@@ -1324,7 +1332,11 @@ public partial class MainWindow : Window
     {
         if (e.PropertyName == nameof(MainWindowViewModel.SelectedUiThemeCode))
         {
-            AppTheme.Apply(Resources, ViewModel.SelectedUiThemeCode);
+            AppTheme.Apply(Resources, ViewModel.SelectedUiThemeCode, ViewModel.SelectedProfileId);
+        }
+        else if (e.PropertyName == nameof(MainWindowViewModel.SelectedProfileId))
+        {
+            AppTheme.ApplyAccent(Resources, ViewModel.SelectedUiThemeCode, ViewModel.SelectedProfileId);
         }
         if (e.PropertyName == nameof(MainWindowViewModel.SelectedLightingZone))
             SynchronizeLightingZoneButtons();
@@ -1332,6 +1344,7 @@ public partial class MainWindow : Window
             ApplyWindowGeometry();
         if (e.PropertyName is nameof(MainWindowViewModel.ActiveDrawer) or nameof(MainWindowViewModel.IsShutdownScheduled))
             UpdateShutdownCountdownTimer();
+        if (e.PropertyName == nameof(MainWindowViewModel.ActiveDrawer)) UpdateProcessCoresPage();
         if (e.PropertyName == nameof(MainWindowViewModel.AlwaysOnTop))
         {
             Topmost = ViewModel.AlwaysOnTop;

@@ -52,6 +52,23 @@ public sealed class MonitorProgramStoreTests : IDisposable
         Assert.Single(store.Load());
     }
 
+    [Theory]
+    [InlineData("ra3_demo.game")]
+    [InlineData("client_win64.BIN")]
+    public void GameImage_RetainsExtensionAndSelectionAcrossReloads(string image)
+    {
+        var store = new MonitorProgramStore(StorePath);
+        var entry = store.Add(@"C:\Games\" + image, Added);
+        store.MarkSelected(entry.Id, Selected);
+        var duplicate = store.Add(@"C:\Games\" + image.ToUpperInvariant(), Selected.AddHours(1));
+
+        var loaded = Assert.Single(new MonitorProgramStore(StorePath).Load());
+        Assert.Equal(entry.Id, duplicate.Id);
+        Assert.Equal(@"C:\Games\" + image, loaded.ExecutablePath);
+        Assert.Equal(image, loaded.DisplayName);
+        Assert.Equal(Selected, loaded.LastSelectedAtUtc);
+    }
+
     [Fact]
     public void MarkSelected_UpdatesOnlySelectedRecord_AndKeepsAddedTime()
     {
@@ -100,6 +117,10 @@ public sealed class MonitorProgramStoreTests : IDisposable
     [Theory]
     [InlineData("game.exe")]
     [InlineData(@"C:\Games\game.bat")]
+    [InlineData(@"C:\Games\game.game.cmd")]
+    [InlineData(@"C:\Games\.game")]
+    [InlineData(@"C:\Games\game.exe:alternate.bin")]
+    [InlineData(@"\\.\C:\Games\game.game")]
     [InlineData(@"C:\Games\game.exe:alternate.exe")]
     [InlineData(@"C:\Games\*.exe")]
     [InlineData("C:\\Games\\bad\u0000.exe")]

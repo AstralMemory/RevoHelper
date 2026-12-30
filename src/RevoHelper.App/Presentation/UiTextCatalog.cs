@@ -386,7 +386,21 @@ public static class UiTextCatalog
 关闭	Off
 关机或休眠时为兼容设备保留 USB 供电	Keep USB power available when shut down or hibernating
 官方协议与状态回读均使用秒值；选择后自动应用，切换灯效不会改动此项。	Sleep time is in seconds. Changes apply automatically and are kept when switching effects.
-还没有程序。点击“添加程序”选择它的 EXE。	No saved programs. Add a program by selecting its EXE.
+游戏已启动时，直接选游戏窗口，避免选到启动器。	If your game is running, pick its window to avoid selecting the launcher.
+选择窗口…	Pick window…
+选择文件…	Pick file…
+正在运行的窗口	Open windows
+刷新列表	Refresh
+返回	Back
+正在读取窗口…	Looking for windows…
+没有找到窗口。请先打开游戏，再刷新列表。	No windows found. Open the game, then refresh the list.
+点击窗口即可选择。窗口标题仅在这里显示，不会保存。	Select a window. Titles are shown here only and are never saved.
+暂时无法读取窗口，请刷新列表。	Could not list windows. Try refreshing the list.
+无法读取这个窗口的程序。请刷新列表，或直接选择程序文件。	Could not identify this window’s program. Refresh the list or pick its file.
+帧率采集意外退出，正在重试…	Frame capture stopped unexpectedly. Retrying…
+帧率采集意外退出，已重试两次。请关闭小窗后再开启。	Frame capture stopped again after two retries. Turn the monitor off and back on.
+帧率采集无法启动。请查看诊断报告。	Frame capture could not start. Check the diagnostic report.
+帧率采集通信异常。请关闭小窗后再开启。	Lost contact with frame capture. Turn the monitor off and back on.
 核心频率偏移	Core clock offset
 红色 #FF0000	Red #FF0000
 黄色 #FFFF00	Yellow #FFFF00
@@ -812,7 +826,7 @@ PL1 / PL2 回读不可用	PL1 / PL2 readback unavailable
 OEM 预设 PL 未写入	OEM preset power limits not written
 服务状态尚未确认	Service status is not confirmed yet
 保存的程序路径过长，请减少记录后重试。	The saved program list is too long. Remove some entries and try again.
-请选择完整的 EXE 程序路径。	Choose a full path to an EXE program.
+请选择完整的 .exe、.game 或 .bin 程序路径。	Choose the full path to an .exe, .game or .bin program.
 最多可保存 64 个程序，请先移除不需要的记录。	Up to 64 programs can be saved. Remove entries you no longer need.
 定时关机仅支持 5、15、30、60 或 120 分钟。	Scheduled shutdown supports 5, 15, 30, 60 or 120 minutes.
 设置定时关机失败	Setting the scheduled shutdown failed
@@ -1313,5 +1327,20 @@ Win 键已锁	Win key off
 当前电量	Battery
 机器最初始默认背光	Factory keyboard lighting
 来电自动开机	Power on with AC
+指定核心进程分配	Core assignment
+让程序只在选中的核心上运行	Programs run only on the cores you choose
+启用核心分配	Use core assignments
+每个程序只在你给它选的核心上运行。同名的进程都算，新开的几秒内也会跟上。它启动的其它程序会沿用同样的核心，要分开就单独给那个程序分配。关闭开关、取消分配或退出 RevoHelper 时，会恢复原来的核心；如果还有程序受限，把它和启动它的程序重新打开就好。Windows 自带的程序不会列出，也不会改动。	Each program runs only on the cores you choose for it. That goes for every process of the same name; new ones follow within seconds. Other programs it starts use the same cores unless you assign them their own. Switching this off, removing an assignment or exiting RevoHelper gives them their cores back; if a program stays limited, restart it and the one that started it. Windows' own programs are not listed and never changed.
+搜索程序	Search programs
+程序	Programs
+核心占用	Core usage
+总占用	Total
+这台电脑的逻辑处理器超过 64 个，Windows 把它们分成了几组，暂不支持指定核心。	This PC has more than 64 logical processors, which Windows splits into groups. Core assignment does not support that yet.
+在左边选一个程序，再点格子决定它能用哪些核心。按住拖动可以连续选。	Choose a program on the left, then click the cells it may use. Drag to choose several.
+全选	All
+清空	None
+反选	Invert
+取消选择这个程序	Deselect this program
+取消分配	Remove
 """;
 }

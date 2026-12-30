@@ -158,13 +158,15 @@ public sealed class PageStateTextTests
     }
 
     [Theory]
-    [InlineData(AppTheme.Light, "SurfaceBrush")]
-    [InlineData(AppTheme.Dark, "RaisedBrush")]
-    public void TrayMenu_FillsTheProfileInUseInTheWindowsColors(string theme, string background) => RunOnSta(() =>
+    [InlineData(AppTheme.Light, "SurfaceBrush", "office")]
+    [InlineData(AppTheme.Light, "SurfaceBrush", "balanced")]
+    [InlineData(AppTheme.Dark, "RaisedBrush", "turbo")]
+    [InlineData(AppTheme.Dark, "RaisedBrush", "custom")]
+    public void TrayMenu_FillsTheProfileInUseInTheWindowsColors(string theme, string background, string profile) => RunOnSta(() =>
     {
         // Drawn to a picture: no icon is put in the real tray and nothing opens.
-        using var menu = new Forms.ContextMenuStrip { Renderer = new TrayMenuRenderer(theme) };
-        var current = new Forms.ToolStripMenuItem("平衡模式") { Checked = true };
+        using var menu = new Forms.ContextMenuStrip { Renderer = new TrayMenuRenderer(theme, profile) };
+        var current = new Forms.ToolStripMenuItem(profile) { Checked = true };
         var other = new Forms.ToolStripMenuItem("办公模式");
         menu.Items.AddRange(new Forms.ToolStripItem[] { other, current });
         menu.CreateControl();
@@ -174,7 +176,7 @@ public sealed class PageStateTextTests
         menu.DrawToBitmap(picture, new System.Drawing.Rectangle(System.Drawing.Point.Empty, menu.Size));
         // Just before the end of each row, where no text is.
         System.Drawing.Color At(Forms.ToolStripItem item) => picture.GetPixel(item.Bounds.Right - 12, item.Bounds.Top + item.Bounds.Height / 2);
-        System.Drawing.Color Shade(string key) => System.Drawing.ColorTranslator.FromHtml(AppTheme.ColorOf(key, theme));
+        System.Drawing.Color Shade(string key) => System.Drawing.ColorTranslator.FromHtml(AppTheme.ColorOf(key, theme, profile));
         Assert.Equal(Shade(background).ToArgb(), At(other).ToArgb());
         Assert.Equal(Shade("AccentSoftBrush").ToArgb(), At(current).ToArgb());
         // Still a checked item, which is what a screen reader reads.
