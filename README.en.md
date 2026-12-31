@@ -86,7 +86,7 @@ The application package includes `先阅读我-README.txt` with usage instructio
 
 Developed and maintained by [Astral Memory](https://github.com/AstralMemory).
 
-This project uses a **Vibe Coding** workflow. ChatGPT and Claude assist primarily with writing code. The developer takes full responsibility for product decisions, design proposals, change approval, UI design, hands-on testing and ongoing maintenance.
+This project uses a **Vibe Coding** workflow. ChatGPT, [Codex](https://github.com/codex) and [Claude](https://github.com/claude) primarily assist with writing and reviewing code. The developer takes full responsibility for product decisions, design proposals, change approval, UI design, hands-on testing and ongoing maintenance.
 
 RevoHelper will always be free. Its source code is public. Since V1.1.1, GitHub Actions has built and packaged releases from this repository and provided signed build provenance. The project’s own code uses the [MIT License](./LICENSE). Third-party components retain their respective licenses. See the [third-party notices](./THIRD_PARTY_NOTICES.md).
 

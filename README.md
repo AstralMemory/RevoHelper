@@ -86,7 +86,7 @@
 
 开发与维护：[Astral Memory](https://github.com/AstralMemory)。
 
-本项目采用 **Vibe Coding** 开发方式：仅代码主要由Agent（ChatGPT/Claude）辅助编写，开发者则完全负责产品逻辑、方案与改动审批、UI 设计、实际测试和迭代维护。
+本项目采用 **Vibe Coding** 开发方式。ChatGPT、[Codex](https://github.com/codex) 和 [Claude](https://github.com/claude) 主要协助编写和审查代码。开发者全权负责产品逻辑、方案与改动审批、UI 设计、实际测试和迭代维护。
 
 程序承诺永久免费使用。应用源码在本仓库公开。自 V1.1.1 起，发布的文件由 GitHub Actions 用这份源码自动编译、打包，并附带来源证明。自有代码采用 [MIT 许可证](./LICENSE)，第三方组件遵循各自许可证，详见 [第三方声明](./THIRD_PARTY_NOTICES.md)。
 
