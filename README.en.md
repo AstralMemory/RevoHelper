@@ -19,25 +19,40 @@ These screenshots show the Chinese interface. You can switch to English in Setti
   </tr>
 </table>
 
-## Features and improvements over the official control panel
+## Added features and improvements over the official control panel
 
-- **CPU power, frequency and boost.** Start with the official performance presets and adjust CPU power limits, frequency caps and boost policies within your laptop’s limits. Each mode saves its own frequency caps. On hybrid processors, you can set separate caps for P-cores and E-cores. The optional “Dynamic power saving” setting under More temporarily caps the CPU at 3 GHz if the laptop has been idle for at least 90% of the last 10 minutes. The cap lifts as soon as the laptop gets busy or you switch modes. Your saved settings stay intact. This feature is off by default.
-- **Core assignment.** Under Performance, see a usage graph for each logical processor and choose which cores a program can use. One rule covers all processes with the same executable name, including new ones. A game may inherit its launcher’s limits, so you can give it a separate rule.
-- **Switch to Office when idle.** Enable this under More to save power when you step away. It is off by default. RevoHelper switches to Office after 5 minutes without keyboard or mouse input if the CPU and GPU are also mostly idle. It skips the switch if the laptop is busy or the foreground app is in full screen. Your previous mode does not resume automatically when you return.
-- **AMD Curve Optimizer (Beta).** On select Ryzen HX configurations of the Jiaolong 16 Pro series, Canglong 16 Pro, Canglong 18 Pro and Canglong 16 Ultra, you can set a single curve offset for all cores under Performance. See the [V1.1.0 release notes](./docs/release/V1.1.0.md) for the processor list. Install the PawnIO driver first. RevoHelper sends the offset only when you click Apply. Exiting leaves it in place, and restarting the laptop restores the BIOS settings. **Save your work first.** This feature has yet to be tested on an AMD laptop, and tuning may cause freezes or restarts.
-- **Fan control.** In Custom mode, drag the CPU and GPU fan curves independently, set a delay for speed changes or restore the factory curves with one click. Under Other, “Full-speed fans” temporarily runs the fans at maximum speed. Turn it off to return to your previous mode.
-- **Performance monitor.** Choose which readings to show in a separate, optionally always-on-top window. Available readings include FPS and 1% low, CPU and GPU temperatures, utilization, power and clock speeds, and memory usage. It works with games and other apps without injecting code. Choose one row, two rows or a column, or show the monitor only in full screen. FPS can follow the active app, or you can select a running window or an executable file. You can also adjust the font size, background opacity and position.
-- **GPU output and display.** Switch between hybrid and dedicated GPU output with a restart prompt, and choose from more refresh rates. On the Display page, “Automatic refresh rate” switches to the lowest rate on battery and restores your chosen rate on AC power. It is off by default. The same page offers MECHREVO color presets and Mini LED local dimming on supported displays. Available options depend on the laptop and screen.
-- **Keys and devices.** Toggle Wi-Fi, Bluetooth, the touchpad and the camera. Control the Windows key to avoid accidental presses during games, Fn key behavior, on-screen notifications and the Copilot key. RevoHelper reflects changes made with hotkeys or in the official control panel immediately. Options vary by model.
-- **Lighting.** Adjust the lighting on supported keyboards, light bars, logos and liquid coolers in one place. More customization options are in development.
-- **Charge limit.** Enable this at the top of the Power page and choose 60%, 80% or 100%. The 100% option leaves charging to the laptop’s built-in policy. Turning the switch off disables the feature. RevoHelper remembers your choice and resumes charge limiting the next time it starts. You can try it on any model, though some laptops may ignore the limit.
-- **Liquid cooling and reconnection.** Choose Auto to let the cooler adjust to temperature, or select one of four manual levels. If the connection drops unexpectedly, RevoHelper tries to reconnect to the same cooler for up to 10 minutes, waiting at least 3 seconds between attempts. Disconnecting manually, changing devices, priming or resetting the cooler cancels the retries. With “Connect after sign-in” enabled, RevoHelper also reconnects after sleep if the official service still reports a connection but Windows confirms that Bluetooth has disconnected.
-- **Automatic cooler connection on AC power.** When you plug in the laptop, RevoHelper tries to connect to the saved cooler. You can turn this off on the Cooling page.
-- **Exit the official control panel.** Under Settings → General, “Exit official console” closes the official Control Center window and tray icon. Enable “Always exit” to do this whenever RevoHelper starts and whenever the tray icon reappears after waking, unlocking or turning the screen back on. Keep Control Center installed. Its background services stay running and provide the controls for performance modes, fans and lighting.
-- **Power and other tools.** The Power page offers USB power while shut down, automatic startup when AC power returns, deep sleep and the official battery modes (Battery life, Balanced and Workstation). On the Other page, schedule a shutdown with the standard Windows notification. Options vary by model.
-- **Appearance and startup.** Choose Simplified Chinese or English, light or dark mode, window scaling and whether to keep the window on top. RevoHelper can start with Windows and stay in the system tray. Opening a newer version automatically updates the startup entry.
-- **Lower memory use.** On the developer’s laptop, V1.1.1 used about half as much memory as V1.1.0. Task Manager showed about 100 MB just after startup and as little as 50 MB while idle in the background, down from about 200 MB and 100 MB respectively. Those figures include the charge-limit helper. Usage varies with activity and increases when the performance monitor is open.
-- **Home dashboard.** Switch between Office, Balanced, Turbo and Custom modes with one click on the home screen or from the tray menu. You can save up to five custom profiles. The dashboard shows utilization, temperature, power, voltage and clock speeds for the CPU and both discrete and integrated GPUs. Hybrid CPUs show P-core and E-core clocks separately. You can also see memory usage, battery level and, on battery power, the discharge rate. RevoHelper follows mode changes made in the official control panel or its tray menu.
+- **Performance tuning and CPU power limits**<br>
+  On supported laptops, you can adjust CPU power limits directly within an official performance preset. **Neither PL1 nor PL2 can exceed its corresponding value in the active preset.** Save separate CPU frequency caps for Office, Balanced, Turbo and each Custom profile. On hybrid CPUs, you can set different caps for P-cores and E-cores. You can also change the CPU boost policy.
+
+- **Core assignment**<br>
+  Under Performance, view usage graphs for individual logical processors and choose which cores each game or background app can use. One rule covers all processes with the same executable name, including new ones. Games can inherit their launcher’s restrictions, so you can set a separate rule for a game.
+
+- **Power saving while idle**<br>
+  The More menu offers two independent options, both off by default. “Dynamic power saving” temporarily caps the CPU at 3 GHz if the laptop has been idle for at least 90% of the last 10 minutes. The cap lifts when the laptop gets busy or you change modes. “Switch to Office when idle” activates after 5 minutes without keyboard or mouse input if the CPU and GPU are mostly idle and the foreground app is not in full screen. It does not switch back automatically when you return.
+
+- **AMD Curve Optimizer (Beta)**<br>
+  Apply one offset to all cores on [select Ryzen HX laptops](./docs/release/V1.1.0.md). The PawnIO driver is required. RevoHelper writes the offset only when you click Apply. Exiting leaves it in effect until a restart restores the BIOS settings. **This feature has not been tested on an AMD laptop. Save your work first, as tuning may cause freezes or restarts.**
+
+- **Easier fan curve editing**<br>
+  When the first point is far below the others, the chart compresses that part of the temperature axis to give you more room to adjust the remaining points. The underlying temperatures and fan speeds stay the same.
+
+- **Standalone performance monitor**<br>
+  RevoHelper adds a standalone monitor for games and desktop apps that works without injecting code. Choose which readings to show, including FPS, 1% Low, CPU and GPU temperatures, utilization, power and clock speeds, and memory usage. Frame capture can follow the foreground app or target a window or executable you select. Keep the monitor on top or show it only in full screen. Choose one row, two rows or a column, and adjust the font size, background opacity and position. If FPS disappears, check the capture status in the full diagnostic report.
+
+- **Your preferred refresh rate on AC power**<br>
+  Enable “Automatic refresh rate” under Display to use the lowest refresh rate on battery and restore your chosen rate when you plug in. For example, you can choose 165 Hz on AC power even if your screen supports 240 Hz.
+
+- **Keyboard lighting profiles**<br>
+  Export effects, zone colors, brightness and other keyboard lighting settings to a `.revolight.json` file. Imported settings take effect only when you click Apply.
+
+- **Charge limits by percentage**<br>
+  Choose 60% or 80%, or select 100% to restore the laptop’s original charging policy. If the battery has reached the limit at shutdown, supported models can keep charging paused for up to 3 days. Results depend on the firmware.
+
+- **Automatic liquid cooler reconnection**<br>
+  An optional startup task connects your cooler before you sign in to Windows. With “Connect after sign-in” enabled, RevoHelper compares the official service’s connection status with the Windows Bluetooth status after waking and tries to reconnect if the link has dropped. After an unexpected disconnection, it retries the same cooler for up to 10 minutes. After a manual disconnect, it waits for you to reconnect.
+
+- **Keep the official control panel closed**<br>
+  Close the official window and tray icon while leaving background services running. With “Always exit” enabled, RevoHelper closes the official interface at startup and closes the tray icon again if it reappears after waking, unlocking or turning the screen back on.
 
 ## Before you start
 
